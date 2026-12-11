@@ -237,12 +237,16 @@ def make_crew_node(callsign: str, agent: Any, knowledge_dir: Path,
         by_agent[callsign] = by_agent.get(callsign, 0) + 1
         counters["turns_by_agent"] = by_agent
 
+        attention = state.get("attention") or {}
+        verdict = attention.get("verdict") if attention.get("callsign") == callsign else None
+
         events = world.drain_journal() + ctx.comms_events
         events.append({
             "type": "turn", "t": round(world.clock_min, 2), "actor": callsign, "agent_id": agent_id,
             "turn": turn_number,
             "heard": [m["seq"] for m in incoming], "sent": [m["seq"] for m in stamped],
             "silent": not stamped, "from_sim_only": all(m["sender"] in NON_AGENT_SENDERS for m in incoming),
+            "attention": verdict,
             **stats,
         })
 
