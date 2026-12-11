@@ -51,14 +51,24 @@ def _header(message: CrewMessage, viewer: str) -> str:
 def render_turn_prompt(
     *, callsign: str, clock_min: float, mission_phase: str, flight_phase: str,
     memory: list[str], omitted: int, incoming: list[CrewMessage], overheard: list[CrewMessage],
+    authorized_actions: list[str] | None = None,
 ) -> str:
-    """The single human message an agent receives for a turn."""
+    """The single human message an agent receives for a turn.
+
+    ``authorized_actions`` are the state-changing actions this agent's role is
+    currently granted (Phase 2).  Showing them each turn makes the live grant
+    model visible to the agent, so a reassignment is reflected in what it is
+    told it may do.
+    """
     parts = [f"{LOG_MARKER} (your earlier turns, oldest first) ==="]
     if omitted:
         parts.append(f"({omitted} older entries omitted)")
     parts.append("\n".join(memory) if memory else "(no earlier turns)")
     parts.append("")
     parts.append(f"{NOW_MARKER} T+{clock_min:g} min | {mission_phase} | aircraft: {flight_phase} ===")
+    if authorized_actions is not None:
+        granted = ", ".join(authorized_actions) if authorized_actions else "(none)"
+        parts.append(f"YOUR CURRENT AUTHORIZED ACTIONS: {granted}")
     parts.append("INCOMING TRAFFIC (addressed to you):")
     for message in incoming:
         parts.append(_header(message, callsign))
@@ -173,12 +183,14 @@ def make_crew_node(callsign: str, agent: Any, knowledge_dir: Path):
 
         entries = state["memory"].get(callsign, [])
         keep = int(settings.get("memory_max_entries", 60))
+        authorized = world.grant_model.actions_for_role(seat.role) if seat else []
         prompt = render_turn_prompt(
             callsign=callsign, clock_min=world.clock_min,
             mission_phase=state["timeline"]["mission_phase_name"],
             flight_phase=world.effective_phase,
             memory=entries[-keep:], omitted=max(0, len(entries) - keep),
             incoming=incoming, overheard=overheard,
+            authorized_actions=authorized,
         )
 
         ctx = TurnContext(world=world, actor=agent_id, knowledge_dir=knowledge_dir)
