@@ -35,6 +35,11 @@ class MissionState(TypedDict, total=False):
     memory: dict[str, list[str]]
     #: callsign -> highest message seq that agent has seen (for party line).
     last_seen: dict[str, int]
+    #: The attention verdict the scheduler reached for the seat it is dispatching
+    #: (attention step, §4.4): ``{callsign, verdict, records}``.  The crew node
+    #: reads it so the turn it produces records why the model was woken.  Cleared
+    #: implicitly each time the scheduler sets it for the next turn.
+    attention: dict[str, Any]
     counters: dict[str, Any]
     #: Decision-trace IDs recorded this run, in order (umbrella decision-traces
     #: spec R3.1).  Each ID also appears in its traces_<run>.jsonl file.
@@ -75,6 +80,7 @@ def initial_state(scenario: dict, run_id: str | None = None,
         inboxes={c: [] for c in callsigns},
         memory={c: [] for c in callsigns},
         last_seen={c: 0 for c in callsigns},
+        attention={},
         counters={
             "turns": 0, "burst_turns": 0, "model_calls": 0, "tool_calls": 0,
             "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
