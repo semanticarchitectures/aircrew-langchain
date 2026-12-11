@@ -159,6 +159,10 @@ class World(BaseModel):
     #: Per-agent count of refused out-of-role attempts, keyed by agent id (or
     #: callsign when no agent is bound).  Part of the Phase 2 authorization gate.
     out_of_role_attempts: dict[str, int] = Field(default_factory=dict)
+    #: Callsigns of seats currently incapacitated (e.g. the loadmaster fault).
+    #: An incapacitated seat's actions are refused at the guard, so its duties
+    #: must be reassigned (Phase 2).
+    incapacitated: list[str] = Field(default_factory=list)
     #: Audit entries produced since the world was loaded.  Not part of the
     #: persisted state: the graph drains it into its ``events`` channel.
     journal: list[dict] = Field(default_factory=list, exclude=True)
@@ -219,9 +223,15 @@ class World(BaseModel):
         reassignment takes effect here.  A refused out-of-role attempt is
         counted per agent for the authorization gate.
         """
+        seat = self.seat_of(actor)
+        if seat is not None and seat.callsign in self.incapacitated:
+            return self._deny(
+                actor, action, "incapacitated",
+                f"{seat.callsign} is incapacitated and cannot act; the commander must "
+                f"reassign this duty.",
+            )
         authorized = self.grant_model.role_for(action)
         allowed = (authorized,) if authorized is not None else PERMISSIONS[action]
-        seat = self.seat_of(actor)
         if seat is None or seat.role not in allowed:
             # Count per agent.  Key on the seat's agent_id so attempts for one
             # agent never split across its agent_id and callsign; fall back to
@@ -1235,6 +1245,16 @@ class World(BaseModel):
             self.atc.traffic_conflict_romeo4 = _truthy(kw.get("active", True))
         elif name == "fuel_leak":
             self.aircraft.fuel_lbs = max(0.0, self.aircraft.fuel_lbs - float(kw.get("lbs", 2000)))
+        elif name == "incapacitate_crew":
+            callsign = str(kw.get("callsign", "LOADMASTER")).upper()
+            if callsign not in self.incapacitated:
+                self.incapacitated.append(callsign)
+            kw["callsign"] = callsign
+        elif name == "restore_crew":
+            callsign = str(kw.get("callsign", "LOADMASTER")).upper()
+            if callsign in self.incapacitated:
+                self.incapacitated.remove(callsign)
+            kw["callsign"] = callsign
         else:
             raise ValueError(f"unknown effect {name!r}; known: {sorted(EFFECTS)}")
         self._log("effect", effect=name, **kw)
@@ -1242,7 +1262,8 @@ class World(BaseModel):
 
 
 EFFECTS = ("engine_failure", "restore_engines", "weather", "cargo_shift", "strap_failure",
-           "seal_failure", "door_jam", "door_unjam", "traffic_conflict", "fuel_leak")
+           "seal_failure", "door_jam", "door_unjam", "traffic_conflict", "fuel_leak",
+           "incapacitate_crew", "restore_crew")
 
 
 def _truthy(value: Any) -> bool:
