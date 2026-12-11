@@ -35,6 +35,20 @@ from .roster import (
 #: The namespace prefix for grant issuances this repo mints (ADR 0016).
 GRANT_NS = "aircrew:grant/"
 
+#: Actions that are the commander's own decisions and never transfer, whatever
+#: the target role (PLAN item 12 / the reassignment limits).  ``reassign_grant``
+#: itself is here: the authority to reassign does not transfer.
+NON_TRANSFERABLE_ACTIONS: frozenset[str] = frozenset({"reassign_grant"})
+
+#: The two-agent-controlled action pairs (PLAN item 13): each pair is
+#: (approval action, execution action).  No reassignment may leave one agent's
+#: role holding both halves of a pair.  Read strictly — no emergency exception.
+#: Today: door opening and bundle release.
+DUAL_KEY_PAIRS: tuple[tuple[str, str], ...] = (
+    ("authorize_door_open", "open_door"),
+    ("authorize_airdrop", "execute_airdrop"),
+)
+
 
 def issuance_of(action: str) -> str:
     """The grant issuance id for an action, e.g. ``aircrew:grant/authorize_airdrop``.
@@ -56,6 +70,7 @@ ACTION_SYSTEM: dict[str, str] = {
     "revoke_authorizations": "command-authority",
     "declare_emergency": "command-authority",
     "abort_mission": "command-authority",
+    "reassign_grant": "command-authority",
     # flight deck
     "file_flight_plan": "flight-deck",
     "set_transponder": "flight-deck",
@@ -92,6 +107,7 @@ BASELINE_ACTION_ROLE: dict[str, str] = {
     "revoke_authorizations": AC,
     "declare_emergency": AC,
     "abort_mission": AC,
+    "reassign_grant": AC,
     "file_flight_plan": CP,
     "set_transponder": CP,
     "execute_checklist": CP,
@@ -184,3 +200,52 @@ class GrantModel(BaseModel):
             }
             for g in sorted(self.grants.values(), key=lambda g: (g.system, g.action))
         ]
+
+    def would_hold_both_keys(self, action: str, new_role: str) -> str | None:
+        """If granting ``action`` to ``new_role`` would leave that role holding
+        both halves of a two-agent-controlled pair, return the pair's other
+        action; otherwise None.  (PLAN item 13: strict, no exception.)"""
+        for approval, execution in DUAL_KEY_PAIRS:
+            if action not in (approval, execution):
+                continue
+            other = execution if action == approval else approval
+            if self.role_for(other) == new_role:
+                return other
+        return None
+
+    def check_reassignment(
+        self, action: str, new_role: str, *, transferable_roles: set[str],
+    ) -> str | None:
+        """Return the reason a reassignment is refused, or None if it is allowed.
+
+        Enforces PLAN items 12–13 and the reassignment limits:
+        - the action must be governed by a grant;
+        - the receiving role must be one grants may transfer to (roles that
+          report to the commander — not the commander's own decisions, not
+          anything held off the aircraft);
+        - it must not leave one role holding both keys of a dual-key pair.
+        """
+        if action not in self.grants:
+            return f"{action} is not a reassignable grant"
+        if action in NON_TRANSFERABLE_ACTIONS:
+            return f"{action} is the commander's own decision and does not transfer"
+        if new_role not in transferable_roles:
+            return (
+                f"{action} may not be reassigned to {new_role}; grants transfer only "
+                f"among roles that report to the commander"
+            )
+        other = self.would_hold_both_keys(action, new_role)
+        if other is not None:
+            return (
+                f"reassigning {action} to {new_role} would leave it holding both keys of a "
+                f"two-agent-controlled pair (it already holds {other}); refused"
+            )
+        return None
+
+    def reassign(self, action: str, new_role: str) -> Grant:
+        """Reassign a grant to a new role, clearing its baseline flag.  Call
+        only after :meth:`check_reassignment` returns None; it does not re-check."""
+        grant = self.grants[action]
+        grant.role = new_role
+        grant.baseline = False
+        return grant

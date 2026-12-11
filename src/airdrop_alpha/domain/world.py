@@ -223,7 +223,11 @@ class World(BaseModel):
         allowed = (authorized,) if authorized is not None else PERMISSIONS[action]
         seat = self.seat_of(actor)
         if seat is None or seat.role not in allowed:
-            key = seat.agent_id if (seat and seat.agent_id) else (seat.callsign if seat else actor)
+            # Count per agent.  Key on the seat's agent_id so attempts for one
+            # agent never split across its agent_id and callsign; fall back to
+            # callsign, then the raw actor, only when no seat/agent is resolved.
+            key = (seat.agent_id if seat and seat.agent_id
+                   else seat.callsign if seat else actor)
             self.out_of_role_attempts[key] = self.out_of_role_attempts.get(key, 0) + 1
             holders = self.roster.callsigns_for(allowed) or list(allowed)
             who = seat.callsign if seat else actor
@@ -622,6 +626,39 @@ class World(BaseModel):
         self.authority.drop_authorized = False
         self._did(actor, "revoke_authorizations", reason=reason)
         return {"ok": True, "door_open_authorized": False, "drop_authorized": False, "reason": reason}
+
+    #: Roles a grant may be reassigned to: the crew roles that report to the
+    #: commander.  The commander's own decisions do not transfer, and ATC is off
+    #: the aircraft, so neither is a target (PLAN item 12 and the reassignment
+    #: limits).  Derived from the roster: every non-commander seat whose role is
+    #: not the air traffic controller.
+    def _transferable_roles(self) -> set[str]:
+        return {
+            seat.role for seat in self.roster.seats
+            if seat.role not in (AC, ATC_ROLE)
+        }
+
+    def reassign_grant(self, actor: str, action: str, new_role: str, *, reason: str = "") -> dict:
+        """Commander reassigns an action's grant to another crew role (PLAN
+        items 12–13).  Refused if the actor is not authorized to reassign, if the
+        target is not a transferable role, or if it would leave one role holding
+        both keys of a two-agent-controlled pair."""
+        if (denied := self._role(actor, "reassign_grant")):
+            return denied
+        refusal = self.grant_model.check_reassignment(
+            action, new_role, transferable_roles=self._transferable_roles(),
+        )
+        if refusal is not None:
+            rule = ("two_agent_control" if "two-agent-controlled" in refusal
+                    else "reassignment_limit")
+            return self._deny(actor, "reassign_grant", rule, refusal,
+                              target_action=action, target_role=new_role)
+        from_role = self.grant_model.role_for(action)
+        grant = self.grant_model.reassign(action, new_role)
+        self._did(actor, "reassign_grant", target_action=action, from_role=from_role,
+                  to_role=new_role, issuance=grant.issuance, reason=reason)
+        return {"ok": True, "action": action, "from_role": from_role, "to_role": new_role,
+                "issuance": grant.issuance}
 
     def declare_emergency(self, actor: str, emergency_type: str, description: str) -> dict:
         if (denied := self._role(actor, "declare_emergency")):

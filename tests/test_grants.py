@@ -11,27 +11,39 @@ from airdrop_alpha.domain.grants import (
     ACTION_SYSTEM,
     BASELINE_ACTION_ROLE,
     GRANT_NS,
+    NON_TRANSFERABLE_ACTIONS,
     GrantModel,
     issuance_of,
 )
 from airdrop_alpha.domain.world import PERMISSIONS, World
 
+#: Phase 2 adds command-authority actions with no Phase 1 equivalent (not in the
+#: Phase 1 PERMISSIONS map).  The baseline grant model is Phase 1 plus these.
+PHASE2_ADDED_ACTIONS = {"reassign_grant"}
 
-# -- the baseline reproduces Phase 1 exactly ---------------------------------
+
+# -- the baseline reproduces Phase 1, plus the Phase 2 additions -------------
 
 def test_baseline_grant_model_matches_phase1_permissions():
     """Every Phase 1 action->role binding is reproduced by the baseline grant
-    model, and no action is added or dropped."""
+    model; the only actions beyond Phase 1 are the declared Phase 2 additions."""
     gm = GrantModel.baseline()
-    assert set(gm.grants) == set(PERMISSIONS)
+    assert set(gm.grants) == set(PERMISSIONS) | PHASE2_ADDED_ACTIONS
     for action, roles in PERMISSIONS.items():
         # Phase 1 permissions are single-role tuples; the grant binds that role.
         assert roles == (gm.role_for(action),), action
 
 
 def test_every_action_has_a_system():
-    assert set(ACTION_SYSTEM) == set(PERMISSIONS)
-    assert set(BASELINE_ACTION_ROLE) == set(PERMISSIONS)
+    expected = set(PERMISSIONS) | PHASE2_ADDED_ACTIONS
+    assert set(ACTION_SYSTEM) == expected
+    assert set(BASELINE_ACTION_ROLE) == expected
+
+
+def test_phase2_added_actions_are_non_transferable():
+    """The Phase 2 command actions (e.g. reassign_grant) are the commander's own
+    decisions and must not transfer."""
+    assert PHASE2_ADDED_ACTIONS <= NON_TRANSFERABLE_ACTIONS
 
 
 def test_issuance_form_is_repo_namespaced():
@@ -52,7 +64,7 @@ def test_role_for_and_actions_for_role_are_inverse():
 def test_current_grants_lists_every_grant_with_system_and_issuance():
     gm = GrantModel.baseline()
     rows = gm.current_grants()
-    assert len(rows) == len(PERMISSIONS)
+    assert len(rows) == len(PERMISSIONS) + len(PHASE2_ADDED_ACTIONS)
     row = next(r for r in rows if r["action"] == "authorize_airdrop")
     assert row["system"] == "command-authority"
     assert row["issuance"] == "aircrew:grant/authorize_airdrop"
@@ -62,7 +74,7 @@ def test_current_grants_lists_every_grant_with_system_and_issuance():
 # -- the guard consults the live grant model ---------------------------------
 
 def test_world_starts_at_the_baseline_grant_model(world):
-    assert set(world.grant_model.grants) == set(PERMISSIONS)
+    assert set(world.grant_model.grants) == set(PERMISSIONS) | PHASE2_ADDED_ACTIONS
     assert world.current_grants()  # exposed for per-turn display
 
 
