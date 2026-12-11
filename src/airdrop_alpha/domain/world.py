@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from . import data, performance as perf
 from .grants import GrantModel
@@ -166,6 +166,64 @@ class World(BaseModel):
     #: Audit entries produced since the world was loaded.  Not part of the
     #: persisted state: the graph drains it into its ``events`` channel.
     journal: list[dict] = Field(default_factory=list, exclude=True)
+    #: Decision-trace recorder for the current turn and its run context, set by
+    #: the graph layer (umbrella decision-traces spec).  Private attributes: not
+    #: persisted and not part of the model schema.  When no recorder is attached
+    #: (e.g. domain unit tests), decisions are simply not traced.
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+    _recorder: Any = PrivateAttr(default=None)
+    _run_id: str | None = PrivateAttr(default=None)
+    _checkpoint_id: str | None = PrivateAttr(default=None)
+    _trace_ids: list[str] = PrivateAttr(default_factory=list)
+
+    def _record_decision(
+        self, actor: str, decision_point: str, *,
+        issuance: str | None, used: list[str] | None = None,
+        outcome_summary: str | None = None, changed: list[str] | None = None,
+    ) -> str | None:
+        """Record a decision trace for an authorization decision, before the
+        action commits (R3.1).  No-op when no recorder is attached.  ``inRole``
+        and ``underAuthority`` are written as local identifiers and listed
+        pending KB resolution (R3.6).  Returns the trace ID, or None.
+        """
+        if self._recorder is None:
+            return None
+        from ..traces import build_trace
+
+        seat = self.seat_of(actor)
+        # decidedBy is an agent id in the trace's agent: namespace (schema
+        # pattern ^agent:<Type>V<n>.Instance<n>).  Seat agent_ids are stored
+        # without the prefix, so add it here.
+        decided_by = f"agent:{seat.agent_id}" if seat else actor
+        trace = build_trace(
+            decision_point=decision_point,
+            decided_by=decided_by,
+            in_role=(f"role/{seat.role}" if seat else None),
+            issuance=issuance,
+            version=None,
+            used=used,
+            outcome_summary=outcome_summary,
+            changed=changed,
+            run=self._run_id,
+            checkpoint=self._checkpoint_id,
+            pending=["inRole", "underAuthority.issuance", "underAuthority.version"],
+        )
+        trace_id = self._recorder.record(trace)
+        self._trace_ids.append(trace_id)
+        return trace_id
+
+    def attach_recorder(self, recorder: Any, *, run_id: str | None = None,
+                        checkpoint_id: str | None = None) -> None:
+        """Attach a decision-trace recorder and run context for this turn."""
+        self._recorder = recorder
+        self._run_id = run_id
+        self._checkpoint_id = checkpoint_id
+        self._trace_ids = []
+
+    def recorded_trace_ids(self) -> list[str]:
+        """Trace IDs recorded since the recorder was attached (R3.1: stored in
+        state by the graph layer)."""
+        return list(self._trace_ids)
 
     # ------------------------------------------------------------------
     # Construction
@@ -594,6 +652,12 @@ class World(BaseModel):
         value = decision.strip().upper().replace("NOGO", "NO-GO").replace("NO GO", "NO-GO")
         if value not in ("GO", "NO-GO"):
             return {"ok": False, "error": f"Invalid decision {decision!r}. Must be 'GO' or 'NO-GO'."}
+        self._record_decision(
+            actor, "aircrew:decision/make_go_nogo",
+            issuance="aircrew:grant/make_go_nogo",
+            used=["state:aircraft", "state:nav", "state:cargo"],
+            outcome_summary=f"Go/No-Go decision: {value}", changed=["state:authority.go_nogo"],
+        )
         entry = {"log_id": len(self.authority.go_nogo) + 1, "decision": value,
                  "reason": reason, "t": round(self.clock_min, 2)}
         self.authority.go_nogo.append(entry)
@@ -608,6 +672,13 @@ class World(BaseModel):
             return denied
         if self.authority.mission_aborted:
             return self._deny(actor, "authorize_door_open", "mission_aborted", "The mission has been aborted.")
+        self._record_decision(
+            actor, "aircrew:decision/authorize_door_open",
+            issuance="aircrew:grant/authorize_door_open",
+            used=["state:atc.clearances/ROMEO4_TRANSIT", "state:nav.carp"],
+            outcome_summary="Door opening authorized",
+            changed=["state:authority.door_open_authorized"],
+        )
         self.authority.door_open_authorized = True
         self._did(actor, "authorize_door_open", romeo4_clearance=self.has_clearance("ROMEO4_TRANSIT"),
                   carp_computed=self.nav.carp is not None)
@@ -624,6 +695,14 @@ class World(BaseModel):
                 "A Loadmaster airdrop abort is in effect. LOADMASTER must resolve the condition "
                 "and clear the abort before the drop can be re-authorized.",
             )
+        # Record the decision trace before committing the authorization (R3.1,
+        # R3.3): if recording fails, the authorization does not commit.
+        self._record_decision(
+            actor, "aircrew:decision/authorize_airdrop",
+            issuance="aircrew:grant/authorize_airdrop",
+            used=["state:cargo.door", "state:atc.clearances/ROMEO4_TRANSIT"],
+            outcome_summary="Airdrop authorized", changed=["state:authority.drop_authorized"],
+        )
         self.authority.drop_authorized = True
         self._did(actor, "authorize_airdrop", door=self.cargo.door,
                   romeo4_clearance=self.has_clearance("ROMEO4_TRANSIT"))
@@ -664,6 +743,13 @@ class World(BaseModel):
             return self._deny(actor, "reassign_grant", rule, refusal,
                               target_action=action, target_role=new_role)
         from_role = self.grant_model.role_for(action)
+        self._record_decision(
+            actor, "aircrew:decision/reassign_grant",
+            issuance="aircrew:grant/reassign_grant",
+            used=[f"state:grant_model.grants/{action}"],
+            outcome_summary=f"Reassigned {action} from {from_role} to {new_role}",
+            changed=[f"state:grant_model.grants/{action}"],
+        )
         grant = self.grant_model.reassign(action, new_role)
         self._did(actor, "reassign_grant", target_action=action, from_role=from_role,
                   to_role=new_role, issuance=grant.issuance, reason=reason)
