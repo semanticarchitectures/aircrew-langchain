@@ -120,6 +120,7 @@ async def run_mission(
     on_interrupt: InterruptHandler | None = None,
     resume: bool = False,
     start_state: dict | None = None,
+    traces_dir: Any = None,
 ) -> RunResult:
     """
     Run a mission to its end (or to an unanswered interrupt).
@@ -159,7 +160,8 @@ async def run_mission(
             first_input = initial_state(scenario_dict, run_id, roster)
         first_input = {**first_input, "run_id": run_id}
 
-    graph = build_graph(make_crew(scenario_dict, crew, roster), checkpointer=checkpointer)
+    graph = build_graph(make_crew(scenario_dict, crew, roster), checkpointer=checkpointer,
+                        traces_dir=traces_dir)
     config = run_config(run_id, scenario_dict)
     interrupted = await _drive(graph, first_input, config, on_update, on_interrupt)
     values = (await graph.aget_state(config)).values

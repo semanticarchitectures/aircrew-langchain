@@ -24,6 +24,7 @@ from langchain_core.runnables import RunnableConfig
 from ..domain.comms import INTERPHONE, NON_AGENT_SENDERS, CrewMessage
 from ..domain.world import World
 from ..tools.context import TurnContext
+from ..traces import FileTraceRecorder
 from .state import MissionState, post_messages
 
 #: Final text that reads like a radio call.  If a turn ends with this and nothing
@@ -159,11 +160,16 @@ def summarise_turn(
     return "\n".join(lines), stats
 
 
-def make_crew_node(callsign: str, agent: Any, knowledge_dir: Path):
+def make_crew_node(callsign: str, agent: Any, knowledge_dir: Path,
+                   traces_dir: Path | None = None):
     """
     Build the graph node that gives the seat ``callsign`` one turn.  The agent
     in the seat acts under the agent id the run's roster records for it.
+
+    ``traces_dir`` is where decision traces are written (one
+    ``traces_<run>.jsonl`` per run); defaults to ``traces/`` under the cwd.
     """
+    traces_dir = Path(traces_dir) if traces_dir is not None else Path("traces")
 
     async def crew_turn(state: MissionState, config: RunnableConfig) -> dict:
         settings = state["scenario"]["settings"]
@@ -192,6 +198,14 @@ def make_crew_node(callsign: str, agent: Any, knowledge_dir: Path):
             incoming=incoming, overheard=overheard,
             authorized_actions=authorized,
         )
+
+        # Attach a decision-trace recorder for this turn with the run/checkpoint
+        # context (umbrella decision-traces spec, R3.1/R3.2/R3.4).  Authorization
+        # decisions made during the turn record a trace before they commit.
+        run_id = state.get("run_id") or "run"
+        checkpoint_id = (config or {}).get("configurable", {}).get("checkpoint_id")
+        recorder = FileTraceRecorder(run=run_id, directory=traces_dir)
+        world.attach_recorder(recorder, run_id=run_id, checkpoint_id=checkpoint_id)
 
         ctx = TurnContext(world=world, actor=agent_id, knowledge_dir=knowledge_dir)
         turn_number = state["counters"]["turns"] + 1
@@ -236,6 +250,7 @@ def make_crew_node(callsign: str, agent: Any, knowledge_dir: Path):
             "world": world.model_dump(),
             "log": stamped,
             "events": events,
+            "traces": world.recorded_trace_ids(),
             "inboxes": inboxes,
             "memory": {**state["memory"], callsign: entries + [entry]},
             "last_seen": {**state["last_seen"], callsign: len(log)},

@@ -36,6 +36,9 @@ class MissionState(TypedDict, total=False):
     #: callsign -> highest message seq that agent has seen (for party line).
     last_seen: dict[str, int]
     counters: dict[str, Any]
+    #: Decision-trace IDs recorded this run, in order (umbrella decision-traces
+    #: spec R3.1).  Each ID also appears in its traces_<run>.jsonl file.
+    traces: Annotated[list[str], operator.add]
     #: running | complete | stalled | turn_budget_exhausted
     status: str
 
@@ -68,6 +71,7 @@ def initial_state(scenario: dict, run_id: str | None = None,
         timeline={"fired": [], "holds": {}, "mission_phase": None, "mission_phase_name": "Not started"},
         log=[],
         events=[],
+        traces=[],
         inboxes={c: [] for c in callsigns},
         memory={c: [] for c in callsigns},
         last_seen={c: 0 for c in callsigns},

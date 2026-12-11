@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/semanticarchitectures/acquisition-knowledge-system/.kiro/specs/decision-traces/trace.schema.json",
+  "title": "Decision trace",
+  "type": "object",
+  "required": ["id", "origin", "decisionPoint", "decidedBy", "inRole", "underAuthority", "used",
+               "optionsConsidered", "exception", "outcome", "precedent", "atTime", "runRef",
+               "unknown_fields", "pending"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {"type": "string", "pattern": "^trace:[a-z0-9-]+/[^/]+/[0-9]+$"},
+    "origin": {"enum": ["agent", "reviewer", "synthetic", "declared"]},
+    "decisionPoint": {"type": "string", "minLength": 1},
+    "decidedBy": {"type": "string", "pattern": "^(agent:[A-Z][A-Za-z0-9]*V[0-9]+\\.Instance[0-9]+|[a-z]+:.+)$"},
+    "inRole": {"type": ["string", "null"]},
+    "underAuthority": {
+      "type": ["object", "null"],
+      "required": ["issuance", "version"],
+      "additionalProperties": false,
+      "properties": {"issuance": {"type": ["string", "null"]}, "version": {"type": ["string", "null"]}}
+    },
+    "used": {"type": "array", "items": {"type": "string"}},
+    "optionsConsidered": {"type": "array", "items": {"type": "string"}},
+    "exception": {
+      "type": ["object", "null"],
+      "required": ["kind", "approvedBy", "unknown"],
+      "additionalProperties": false,
+      "properties": {"kind": {"type": ["string", "null"]}, "approvedBy": {"type": ["string", "null"]},
+                     "unknown": {"type": "boolean"}}
+    },
+    "outcome": {
+      "type": ["object", "null"],
+      "required": ["summary", "changed"],
+      "additionalProperties": false,
+      "properties": {"summary": {"type": ["string", "null"]},
+                     "changed": {"type": "array", "items": {"type": "string"}}}
+    },
+    "precedent": {"type": "array", "items": {"type": "string", "pattern": "^trace:"}},
+    "atTime": {"type": "string", "format": "date-time"},
+    "runRef": {
+      "type": ["object", "null"],
+      "required": ["run", "checkpoint", "langsmith"],
+      "additionalProperties": false,
+      "properties": {"run": {"type": "string"}, "checkpoint": {"type": ["string", "null"]},
+                     "langsmith": {"type": ["string", "null"]}}
+    },
+    "unknown_fields": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+    "pending": {"type": "array", "items": {"type": "string"}, "uniqueItems": true}
+  }
+}

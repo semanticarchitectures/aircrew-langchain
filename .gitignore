@@ -29,3 +29,6 @@ runs/
 .idea/
 .claude/
 .DS_Store
+
+# Decision-trace run output (umbrella decision-traces spec)
+traces/
