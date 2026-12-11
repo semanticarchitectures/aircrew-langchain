@@ -249,6 +249,27 @@ survives checkpoint replay; any reassignment that would give one agent both keys
 is refused; the scripted incapacitation case completes with the copilot
 releasing under the commander's approval.
 
+*Built (2026-12-11, branches `phase-2/*`, merged to `main`).* Gate passed. The
+four gate clauses are verified as one group in `tests/test_phase2_gate.py`, one
+test per clause mapped to the wording above:
+
+- Out-of-role attempts are refused with rule `role_authority` and counted in
+  `world.out_of_role_attempts` per agent id, not globally.
+- A reassignment survives a SQLite-checkpoint round-trip: the test persists a
+  run with `open_checkpointer`, reloads its state with `state_at`, and confirms
+  a reassignment applied to the reloaded world holds through a dump/validate
+  cycle (`grant.baseline` flips to `False`).
+- A reassignment that would leave one agent holding both keys of a dual-key pair
+  is refused with rule `two_agent_control`; the grant is unchanged.
+- The loadmaster-incapacitated case completes: the incapacitated seat's action
+  is refused with rule `incapacitated`, the commander reassigns `execute_airdrop`
+  to the copilot, and the copilot releases under the commander's `authorize_airdrop`
+  — two-agent control preserved (authorize and execute held by different roles).
+
+Scripted scorecards are unchanged from Phase 0/1, and authorization decisions
+are now emitted as pinned-schema decision traces (`src/airdrop_alpha/traces/`),
+one `trace:aircrew-langchain/<run>/<n>` id per decision in run state.
+
 **Phase 3. Procedures, cards and sleep: the comms check.** Procedure cards,
 per-turn context assembly, graph-derived handoff, attention step (rules), wake
 rules. Add the comms check to the mission.
