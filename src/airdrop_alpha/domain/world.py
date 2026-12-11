@@ -20,6 +20,7 @@ from typing import Any, Callable
 from pydantic import BaseModel, Field
 
 from . import data, performance as perf
+from .grants import GrantModel
 from .roster import (
     AIR_TRAFFIC_CONTROLLER as ATC_ROLE, AIRCRAFT_COMMANDER as AC, COPILOT as CP, LOADMASTER as LM,
     NAVIGATOR as NAV, Roster, Seat, standard_roster,
@@ -151,6 +152,13 @@ class World(BaseModel):
     #: Who holds which seat and role, and the nets between them.  Set from the
     #: mission order; the standard five-seat crew when the world is built alone.
     roster: Roster = Field(default_factory=standard_roster)
+    #: The authorization grant model: action -> system -> role (Phase 2).  The
+    #: guard consults this at call time; it starts at the Phase 1 baseline and
+    #: may be reassigned at runtime (Phase 2 PR 3).
+    grant_model: GrantModel = Field(default_factory=GrantModel.baseline)
+    #: Per-agent count of refused out-of-role attempts, keyed by agent id (or
+    #: callsign when no agent is bound).  Part of the Phase 2 authorization gate.
+    out_of_role_attempts: dict[str, int] = Field(default_factory=dict)
     #: Audit entries produced since the world was loaded.  Not part of the
     #: persisted state: the graph drains it into its ``events`` channel.
     journal: list[dict] = Field(default_factory=list, exclude=True)
@@ -204,16 +212,33 @@ class World(BaseModel):
         return {"ok": False, "denied": True, "rule": rule, "reason": reason, **extra}
 
     def _role(self, actor: str, action: str) -> dict | None:
-        allowed = PERMISSIONS[action]
+        """Guard an action against the live grant model (Phase 2).
+
+        The authorized role comes from ``grant_model`` (which starts at the
+        Phase 1 baseline), not the static ``PERMISSIONS`` map, so a runtime
+        reassignment takes effect here.  A refused out-of-role attempt is
+        counted per agent for the authorization gate.
+        """
+        authorized = self.grant_model.role_for(action)
+        allowed = (authorized,) if authorized is not None else PERMISSIONS[action]
         seat = self.seat_of(actor)
         if seat is None or seat.role not in allowed:
+            key = seat.agent_id if (seat and seat.agent_id) else (seat.callsign if seat else actor)
+            self.out_of_role_attempts[key] = self.out_of_role_attempts.get(key, 0) + 1
             holders = self.roster.callsigns_for(allowed) or list(allowed)
             who = seat.callsign if seat else actor
             return self._deny(
                 actor, action, "role_authority",
                 f"{action} is reserved for {', '.join(holders)}; {who} has no authority to do it.",
+                issuance=self.grant_model.grants[action].issuance if action in self.grant_model.grants else None,
+                attempts=self.out_of_role_attempts[key],
             )
         return None
+
+    def current_grants(self) -> list[dict]:
+        """The live grants (action, system, role, issuance, baseline) for
+        display each turn and for the events trail."""
+        return self.grant_model.current_grants()
 
     def _did(self, actor: str, action: str, **detail: Any) -> None:
         self._log("action", **self._who(actor), action=action, **detail)
