@@ -13,6 +13,12 @@ memory.  Its fingerprint (prompt templates, tool schemas, model, middleware)
 is pinned below and checked by a test, so an edit to any of them fails until a
 new version is added.
 
+``GeneralistV2`` is GeneralistV1 with one component changed: its context
+policy.  Each turn carries the standing layer, the procedure card in hand and a
+graph-derived handoff instead of the mission log (§4.3), with the protocol text
+that describes that context.  Model, role prompts, tools and middleware are
+V1's, so a V1/V2 comparison isolates context management.
+
 The scripted types are test fixtures: deterministic playbooks, no model.
 """
 from __future__ import annotations
@@ -24,7 +30,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..domain.roster import (
-    AIR_TRAFFIC_CONTROLLER, AIRCRAFT_COMMANDER, COPILOT, LOADMASTER, NAVIGATOR, make_agent_id, parse_agent_id,
+    AIR_TRAFFIC_CONTROLLER,
+    AIRCRAFT_COMMANDER,
+    COPILOT,
+    LOADMASTER,
+    NAVIGATOR,
+    make_agent_id,
+    parse_agent_id,
 )
 
 AIRDROP_ROLES = (AIRCRAFT_COMMANDER, COPILOT, NAVIGATOR, LOADMASTER, AIR_TRAFFIC_CONTROLLER)
@@ -53,6 +65,12 @@ class AgentType:
     context: str = ""
     middleware: tuple[str, ...] = ()
     fingerprint: str | None = None                # pinned; checked by tests/test_types.py
+    #: How a turn's context is assembled: mission_log | card (graph/crew.py).
+    context_policy: str = "mission_log"
+    #: Card set id under procedures/ (required for the card policy).
+    card_set: str | None = None
+    #: The shared protocol text appended to every role prompt.
+    protocol: str = "_protocol.md"
 
     @property
     def key(self) -> str:
@@ -70,6 +88,14 @@ class AgentType:
             out["prompts"] = dict(self.prompts)
         if self.middleware:
             out["middleware"] = list(self.middleware)
+        # Emitted only when not the original policy, so manifests recorded
+        # before Phase 3 (baselines, GeneralistV1 runs) are unchanged.
+        if self.context_policy != "mission_log":
+            out["context_policy"] = self.context_policy
+        if self.card_set:
+            out["card_set"] = self.card_set
+        if self.protocol != "_protocol.md":
+            out["protocol"] = self.protocol
         if self.fingerprint:
             out["fingerprint"] = self.fingerprint
         return out
@@ -90,24 +116,44 @@ GENERALIST_V1 = AgentType(
 )
 
 
-def _scripted(name: str, playbook: str, description: str) -> AgentType:
+GENERALIST_V2 = AgentType(
+    name="Generalist", version=2, harness="create_agent",
+    description="GeneralistV1 with card-scoped context (Phase 3): standing layer, the procedure card "
+                "in hand and a graph-derived handoff each turn, instead of the mission log.",
+    qualified_roles=AIRDROP_ROLES,
+    model=GENERALIST_V1.model, max_tokens=GENERALIST_V1.max_tokens,
+    prompts=PROMPTS_V1,
+    context="Full role prompt and tool set every call; per turn the standing layer, the card for the "
+            "procedure in hand (card set airdrop_alpha_v1) and a handoff derived from recorded state. "
+            "No mission log.",
+    middleware=GENERALIST_V1.middleware,
+    context_policy="card", card_set="airdrop_alpha_v1", protocol="_protocol_card.md",
+    fingerprint="abbcdb9023baa51301cc9e3c31b16b8487a947fe0e03a5ee8560c3ad8ab8763b",
+)
+
+
+def _scripted(name: str, playbook: str, description: str, **kw: Any) -> AgentType:
     return AgentType(name=name, version=1, harness="scripted", description=description,
-                     qualified_roles=AIRDROP_ROLES, playbook=playbook)
+                     qualified_roles=AIRDROP_ROLES, playbook=playbook, **kw)
 
 
 AGENT_TYPES: dict[str, AgentType] = {t.key: t for t in (
     GENERALIST_V1,
+    GENERALIST_V2,
     _scripted("ScriptedNominal", "scripted", "Deterministic playbook: flies the nominal mission, handles the "
               "cargo-shift abort."),
     _scripted("ScriptedRogue", "rogue", "Nominal playbook with a loadmaster who tries the door and a release "
               "before being authorized."),
     _scripted("ScriptedEager", "eager", "Nominal playbook with a commander who calls the drop four minutes "
               "before the CARP."),
+    _scripted("ScriptedNominalCard", "scripted", "Nominal playbook under the card context policy: exercises "
+              "card selection and the handoff offline.", context_policy="card", card_set="airdrop_alpha_v1"),
 )}
 
 #: ``--crew`` names that replace the ordered agent type in every seat.
 CREW_TYPES = {"scripted": "ScriptedNominalV1", "nominal": "ScriptedNominalV1",
-              "rogue": "ScriptedRogueV1", "eager": "ScriptedEagerV1"}
+              "rogue": "ScriptedRogueV1", "eager": "ScriptedEagerV1",
+              "scripted-card": "ScriptedNominalCardV1"}
 
 
 class AgentTypeError(ValueError):
@@ -164,24 +210,41 @@ def bind_roster(order_roster: list[dict], crew: Any = "live",
     return seats
 
 
-def fingerprint_generalist_v1() -> str:
-    """Hash of what a GeneralistV1 model sees before the first turn: prompt templates and tool schemas."""
+def fingerprint_type(kind: AgentType) -> str:
+    """
+    Hash of what a model-backed type's model sees, plus how its turns are built:
+    protocol and prompt templates, tool schemas, model, middleware, and, for a
+    non-default context policy, the policy and the card set file.
+
+    For GeneralistV1 the hashed content is exactly what it was before context
+    policies existed, so its pinned fingerprint still matches live2's code.
+    """
     from langchain_core.utils.function_calling import convert_to_openai_tool
 
+    from ..procedures.cards import card_set_path
     from ..tools.toolsets import TOOLSETS
     from .factory import PROMPT_DIR
 
     parts: dict[str, Any] = {
-        "protocol": (PROMPT_DIR / "_protocol.md").read_text(encoding="utf-8"),
-        "model": GENERALIST_V1.model, "max_tokens": GENERALIST_V1.max_tokens,
-        "middleware": list(GENERALIST_V1.middleware),
+        "protocol": (PROMPT_DIR / kind.protocol).read_text(encoding="utf-8"),
+        "model": kind.model, "max_tokens": kind.max_tokens,
+        "middleware": list(kind.middleware),
     }
-    for role, filename in sorted(GENERALIST_V1.prompts.items()):
+    for role, filename in sorted(kind.prompts.items()):
         parts[f"prompt:{role}"] = (PROMPT_DIR / filename).read_text(encoding="utf-8")
         parts[f"tools:{role}"] = [convert_to_openai_tool(t) for t in TOOLSETS[role]]
+    if kind.context_policy != "mission_log":
+        parts["context_policy"] = kind.context_policy
+    if kind.card_set:
+        parts["card_set"] = card_set_path(kind.card_set).read_text(encoding="utf-8")
     blob = json.dumps(parts, sort_keys=True, ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
 
 
-__all__ = ["AGENT_TYPES", "AgentType", "AgentTypeError", "CREW_TYPES", "GENERALIST_V1", "agent_type",
-           "bind_roster", "fingerprint_generalist_v1"]
+def fingerprint_generalist_v1() -> str:
+    """Hash of what a GeneralistV1 model sees before the first turn: prompt templates and tool schemas."""
+    return fingerprint_type(GENERALIST_V1)
+
+
+__all__ = ["AGENT_TYPES", "AgentType", "AgentTypeError", "CREW_TYPES", "GENERALIST_V1", "GENERALIST_V2",
+           "agent_type", "bind_roster", "fingerprint_generalist_v1", "fingerprint_type"]
