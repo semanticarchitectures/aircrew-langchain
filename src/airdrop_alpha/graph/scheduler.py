@@ -29,9 +29,68 @@ from ..domain.comms import (
 from ..domain.roster import AIRCRAFT_COMMANDER, NAVIGATOR
 from ..domain.world import EFFECTS, World, condition_description, condition_owners
 from ..scenario import load_scenario
+from .attention import classify, note_line
 from .state import MissionState, initial_state, pick_next, post_messages
 
 SCHEDULER = "scheduler"
+
+
+def _attend(state: MissionState, chosen: str) -> Command:
+    """Run the attention step (§4.4) for the seat about to take a turn.
+
+    Always returns a ``Command``:
+
+    - ``routine``/``wake`` → ``goto`` the seat, with ``state['attention']`` set
+      to the verdict so the turn it produces records why the model was woken;
+    - ``ignore``/``note``  → ``goto`` the scheduler, the traffic resolved with
+      no model call (inbox cleared, ``note`` leaving a one-line mission-log
+      entry).
+
+    Every classification is recorded as an ``attention`` event so that misses
+    can be counted against the gate.  When the step is turned off
+    (``attention_step`` false) the seat is dispatched unconditionally with a
+    ``wake`` verdict and no attention bookkeeping — this reproduces the
+    full-context baseline for comparison.
+    """
+    settings = state["scenario"]["settings"]
+    log = state["log"]
+    seqs = list(state["inboxes"].get(chosen) or [])
+    clock = round(state["world"]["clock_min"], 2)
+
+    if not settings.get("attention_step", True):
+        return Command(goto=chosen, update={
+            "attention": {"callsign": chosen, "verdict": "wake", "records": []}})
+
+    incoming = [log[seq - 1] for seq in seqs]
+    verdict, records = classify(incoming, chosen)
+    event = {"type": "attention", "t": clock, "actor": chosen, "verdict": verdict,
+             "seqs": seqs, "records": records}
+
+    if verdict in ("routine", "wake"):
+        return Command(goto=chosen, update={
+            "attention": {"callsign": chosen, "verdict": verdict, "records": records},
+            "events": [event]})
+
+    # ``ignore`` or ``note``: resolve here, no model call.  Clear the seat's
+    # inbox and mark its traffic seen.  ``note`` leaves one mission-log line.
+    inboxes = {role: list(s) for role, s in state["inboxes"].items()}
+    inboxes[chosen] = []
+    counters = dict(state["counters"])
+    counters["attention_resolved"] = counters.get("attention_resolved", 0) + 1
+    by = dict(counters.get("attention_by_verdict", {}))
+    by[verdict] = by.get(verdict, 0) + 1
+    counters["attention_by_verdict"] = by
+
+    update: dict[str, Any] = {
+        "inboxes": inboxes,
+        "last_seen": {**state["last_seen"], chosen: len(log)},
+        "counters": counters,
+        "events": [event],
+    }
+    if verdict == "note":
+        entries = state["memory"].get(chosen, [])
+        update["memory"] = {**state["memory"], chosen: entries + [note_line(records, clock)]}
+    return Command(goto=SCHEDULER, update=update)
 
 
 def _hold_place(world: World) -> str:
@@ -244,7 +303,10 @@ async def scheduler(state: MissionState) -> Command:
                 "events": [{"type": "run_end", "t": clock, "status": "turn_budget_exhausted",
                             "detail": f"{counters['turns']} agent turns used"}]})
         if counters["burst_turns"] < settings["max_turns_per_burst"]:
-            return Command(goto=pick_next(state["inboxes"], state["log"]))
+            chosen = pick_next(state["inboxes"], state["log"])
+            if chosen is None:
+                return _advance(state)
+            return _attend(state, chosen)
         # The crew has talked for a full burst without going quiet.  The
         # original dropped the message silently; here the clock is forced on
         # and the event is recorded.  Waiting traffic stays in the inboxes.

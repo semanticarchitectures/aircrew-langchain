@@ -36,6 +36,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "party_line": False,
     "memory_max_entries": 60,
     "interactive": False,
+    # Attention step (§4.4): classify waiting traffic per agent and resolve
+    # ignore/note turns without a model call.  Off reproduces the full-context
+    # baseline for comparison.
+    "attention_step": True,
 }
 
 # Order of items that share a time.

@@ -48,7 +48,11 @@ async def test_scheduler_routes_waiting_agents_before_advancing_time(scenario):
     state = _merge(state, _advance(state))                                                 # initial trigger
     assert state["inboxes"]["COMMANDER"] == [1]
     command = await scheduler(state)
-    assert command.goto == "COMMANDER" and not command.update
+    # Routes to the waiting agent before advancing time.  The attention step
+    # (§4.4) runs first and, for the initial trigger addressed to the commander,
+    # wakes the model and records its verdict on the dispatch.
+    assert command.goto == "COMMANDER"
+    assert command.update["attention"]["verdict"] == "wake"
     assert state["world"]["clock_min"] == 0
 
 
@@ -112,6 +116,48 @@ async def test_burst_limit_forces_the_clock_on_and_keeps_the_traffic(scenario):
     assert command.update["events"][0]["type"] == "burst_limit"
     assert command.update["counters"]["burst_turns"] == 0
     assert command.update["inboxes"]["COPILOT"] == [1]             # not dropped, unlike the original
+
+
+async def test_attention_step_resolves_a_noted_turn_without_a_model_call(scenario):
+    # A seat's inbox holds only an advisory it is not the addressee of (an FYI).
+    # The attention step notes it and resolves the turn in the scheduler: the
+    # inbox is cleared, a note is logged, and no seat turn is dispatched.
+    state = initial_state(scenario, "t")
+    state["inboxes"]["COPILOT"] = [1]
+    state["log"] = [dict(make_message(sender="SIM", to=["COMMANDER"], body="advisory",
+                                      channel="SIM", kind="advisory"), seq=1, t=0)]
+    command = await scheduler(state)
+    assert command.goto == SCHEDULER
+    assert command.update["inboxes"]["COPILOT"] == []
+    ev = command.update["events"][0]
+    assert ev["type"] == "attention" and ev["verdict"] == "note"
+    assert command.update["memory"]["COPILOT"][-1].startswith("T+0 (attention)")
+    assert command.update["counters"]["attention_resolved"] == 1
+
+
+async def test_attention_step_dispatches_and_records_a_wake(scenario):
+    state = initial_state(scenario, "t")
+    state["inboxes"]["COPILOT"] = [1]
+    state["log"] = [dict(make_message(sender="COMMANDER", to=["COPILOT"], body="go",
+                                      kind="decision"), seq=1, t=0)]
+    command = await scheduler(state)
+    assert command.goto == "COPILOT"
+    assert command.update["attention"] == {"callsign": "COPILOT", "verdict": "wake",
+                                           "records": command.update["attention"]["records"]}
+    assert command.update["events"][0]["verdict"] == "wake"
+
+
+async def test_attention_step_off_dispatches_without_bookkeeping(scenario):
+    scenario = dict(scenario, settings={**scenario["settings"], "attention_step": False})
+    state = initial_state(scenario, "t")
+    state["inboxes"]["COPILOT"] = [1]
+    state["log"] = [dict(make_message(sender="SIM", to=["COMMANDER"], body="advisory",
+                                      channel="SIM", kind="advisory"), seq=1, t=0)]
+    command = await scheduler(state)
+    # With the step off, even an un-addressed inbox item dispatches a turn.
+    assert command.goto == "COPILOT"
+    assert command.update["attention"]["verdict"] == "wake"
+    assert "events" not in command.update
 
 
 def test_parse_inject():
