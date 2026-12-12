@@ -269,6 +269,11 @@ test per clause mapped to the wording above:
 Scripted scorecards are unchanged from Phase 0/1, and authorization decisions
 are now emitted as pinned-schema decision traces (`src/airdrop_alpha/traces/`),
 one `trace:aircrew-langchain/<run>/<n>` id per decision in run state.
+Follow-up (2026-12-12, umbrella `decision-traces` tasks 4–5): with LangSmith
+tracing on, each trace's `runRef.langsmith` names its turn's LangSmith run; a
+trace that cannot be written raises `TraceRecordingError`, the turn commits
+nothing, and the run ends with status `trace_recording_failed` and a
+`trace_record_failed` event naming the decision and the cause.
 
 **Phase 3. Procedures, cards and sleep: the comms check.** Procedure cards,
 per-turn context assembly, graph-derived handoff, attention step (rules), wake

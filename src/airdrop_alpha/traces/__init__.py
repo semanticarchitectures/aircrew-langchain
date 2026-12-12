@@ -68,6 +68,38 @@ def _empty_trace() -> dict[str, Any]:
     }
 
 
+class TraceRecordingError(RuntimeError):
+    """A decision trace could not be recorded, so its decision did not commit
+    (umbrella ``decision-traces`` design, error handling; R3.3).
+
+    Raised by the decision node.  The crew node catches it, discards the
+    turn, writes a ``trace_record_failed`` event and ends the run with status
+    ``trace_recording_failed`` (task 5): a decision with no record does not go
+    ahead, and the failure is in the run's events rather than lost in a crash.
+    """
+
+    def __init__(self, decision_point: str, decided_by: str | None, cause: BaseException) -> None:
+        self.decision_point = decision_point
+        self.decided_by = decided_by
+        self.cause = cause
+        super().__init__(f"could not record the trace for {decision_point} "
+                         f"by {decided_by}: {type(cause).__name__}: {cause}")
+
+
+def langsmith_run_id() -> str | None:
+    """A fresh run ID to give a LangSmith-traced run, or None when LangSmith
+    tracing is off (the default).  The crew node passes it as the agent turn's
+    ``run_id`` and as the trace's ``runRef.langsmith``, so each trace links to
+    the LangSmith run of the turn that made the decision (R3.2, task 4)."""
+    from langsmith.utils import tracing_is_enabled
+
+    if not tracing_is_enabled():
+        return None
+    import uuid
+
+    return str(uuid.uuid4())
+
+
 class TraceRecorder(Protocol):
     """Record a trace and return its ID.  File backend now; KB backend later
     (R3.5) with the same interface, so decision nodes do not change."""
