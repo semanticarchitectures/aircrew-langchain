@@ -38,7 +38,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 
 airdrop run --crew scripted          # full mission, offline, no API key
-pytest                               # 108 tests, about 20 seconds, offline
+pytest                               # about 210 tests, about a minute, offline
 ```
 
 For a live crew, copy `.env.example` to `.env`, set `ANTHROPIC_API_KEY`, then:
@@ -47,6 +47,26 @@ For a live crew, copy `.env.example` to `.env`, set `ANTHROPIC_API_KEY`, then:
 airdrop run                          # live crew
 airdrop run --interactive            # pause when the crew goes quiet, to inject events
 ```
+
+### The Phase 3 gate
+
+The gate compares full context (GeneralistV1, the standard order) with card-only
+context (GeneralistV3, `scenarios/airdrop_alpha_v3.order.yaml`) over repeated
+live runs of the same mission. Fly at least three of each, then check the gate
+over their records:
+
+```bash
+for i in 1 2 3; do
+  airdrop run --quiet --run-id gate-v1-$i
+  airdrop run --quiet --order scenarios/airdrop_alpha_v3.order.yaml --run-id gate-v3-$i
+done
+airdrop gate --full gate-v1-1 gate-v1-2 gate-v1-3 --card gate-v3-1 gate-v3-2 gate-v3-3 \
+             --out docs/phase3-gate.md
+```
+
+`airdrop gate` reads `logs/`, never calls a model, and exits 0 only when the gate
+passes. live2 cost about $2; budget roughly $12 for six runs. Rehearse it offline
+with `--crew scripted` and `--crew scripted-card` runs and `--min-runs 1`.
 
 Python 3.11 or later.
 
