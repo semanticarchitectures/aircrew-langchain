@@ -28,6 +28,9 @@ CREW_BRIEF = (
     "10. NAVIGATOR: send me the route brief. LOADMASTER: send me the W&B certification."
 )
 
+_DIRECT_RADIO_CHECK = say("COPILOT", "COPILOT, COMMANDER. Interphone check complete. Run the radio check "
+                                     "with Alpha Approach.")
+
 COMMANDER = [
     Rule(r"Begin mission planning", [
         [("review_mission_brief", {})],
@@ -46,7 +49,22 @@ COMMANDER = [
     Rule(r"IFR clearance received", [[say("COPILOT", "COPILOT, COMMANDER. Run the Preflight checklist.")]]),
     Rule(r"Preflight checklist complete",
          [[say("COPILOT", "COPILOT, COMMANDER. Run the Engine Start checklist.")]]),
+    # Comms check (MISSION_BRIEF_ALPHA 9.1): interphone stations one at a time,
+    # then COPILOT's radio check with Alpha Approach, then taxi.
     Rule(r"Engine Start checklist complete",
+         [[say("COPILOT", "COPILOT, COMMANDER. Interphone check, how do you read?")]]),
+    Rule(r"COMMANDER, COPILOT\. Loud and clear",
+         [[say("NAVIGATOR", "NAVIGATOR, COMMANDER. Interphone check, how do you read?")]]),
+    Rule(r"COMMANDER, NAVIGATOR\. Loud and clear",
+         [[say("LOADMASTER", "LOADMASTER, COMMANDER. Interphone check, how do you read?")]]),
+    # A second loadmaster (the two-loadmaster order) is called after the
+    # first; the header names the station, since both speak the same lines.
+    Rule(r"\] LOADMASTER -> you\s+COMMANDER, LOADMASTER\. Loud and clear",
+         [[say("LOAD 2", "LOAD 2, COMMANDER. Interphone check, how do you read?")]], requires=r"\bLOAD 2\b"),
+    Rule(r"\] LOADMASTER -> you\s+COMMANDER, LOADMASTER\. Loud and clear", [[_DIRECT_RADIO_CHECK]],
+         unless_logged=r"\bLOAD 2\b"),
+    Rule(r"\] LOAD 2 -> you\s+COMMANDER, LOAD 2\. Loud and clear", [[_DIRECT_RADIO_CHECK]]),
+    Rule(r"Radio check with Alpha Approach complete",
          [[say("COPILOT", "COPILOT, COMMANDER. Contact Ground for taxi to runway two-seven-left.")]]),
     Rule(r"Ground clears us to taxi",
          [[say("COPILOT", "COPILOT, COMMANDER. Run the Before Takeoff checklist.")]]),
@@ -109,6 +127,12 @@ COPILOT = [
         [("execute_checklist", {"checklist_name": "ENGINE START"})],
         [say("COMMANDER", "COMMANDER, COPILOT. Engine Start checklist complete. Engines running normally.")],
     ]),
+    Rule(r"Interphone check, how do you read",
+         [[say("COMMANDER", "COMMANDER, COPILOT. Loud and clear.")]]),
+    Rule(r"Run the radio check with Alpha Approach",
+         [[say("ATC", "Alpha Approach, CONDOR 71, radio check, how do you read?")]]),
+    Rule(r"Alpha Approach, reading you loud and clear",
+         [[say("COMMANDER", "COMMANDER, COPILOT. Radio check with Alpha Approach complete, loud and clear.")]]),
     Rule(r"Contact Ground for taxi",
          [[say("ATC", "Ground, CONDOR 71, ready to taxi, information Golf.")]]),
     Rule(r"Ground\. Taxi to runway two-seven-left", [[
@@ -165,6 +189,8 @@ COPILOT = [
 ]
 
 NAVIGATOR = [
+    Rule(r"Interphone check, how do you read",
+         [[say("COMMANDER", "COMMANDER, NAVIGATOR. Loud and clear.")]]),
     Rule(r"CREW BRIEF", [
         [("compute_route", {})],
         [("check_airspace", {"waypoint": "DZ-ALPHA", "altitude": "1500 ft AGL"})],
@@ -208,6 +234,8 @@ _LM_PRE_DROP = [
 ]
 
 LOADMASTER = [
+    Rule(r"Interphone check, how do you read",
+         [[say("COMMANDER", "COMMANDER, LOADMASTER. Loud and clear.")]]),
     Rule(r"CREW BRIEF", [
         [("review_manifest", {})],
         [("inspect_cargo", {}), ("calculate_weight_balance", {})],
@@ -248,6 +276,8 @@ LOADMASTER = [
 ]
 
 ATC = [
+    Rule(r"radio check, how do you read",
+         [[say("COPILOT", "CONDOR 71, Alpha Approach, reading you loud and clear.")]]),
     Rule(r"Request current ATIS", [[say(
         "COPILOT", "CONDOR 71, Alpha Approach. Information Golf is current: KIRO winds two-five-zero at "
                    "one-two, visibility one-zero, ceiling unlimited, altimeter two-niner-niner-two. IFR "
@@ -320,6 +350,14 @@ EAGER_COMMANDER = {
 
 PLAYBOOKS = {"scripted": NOMINAL, "nominal": NOMINAL, "rogue": ROGUE_LOADMASTER, "eager": EAGER_COMMANDER,
              "scripted-card": NOMINAL}
+
+
+def station_playbook(callsign: str) -> list[Rule]:
+    """Lines for a seat the playbook has no part for (LOAD 2 in the
+    two-loadmaster order): it only answers the interphone check, so the check
+    can complete for any roster."""
+    return [Rule(r"Interphone check, how do you read",
+                 [[say("COMMANDER", f"COMMANDER, {callsign}. Loud and clear.")]])]
 
 
 def scripted_models(playbook: str | dict = "scripted") -> dict[str, ScriptedChatModel]:

@@ -15,6 +15,7 @@ it.  The actor may be given as an agent id or, for convenience, as a callsign.
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Callable
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
@@ -139,6 +140,34 @@ class NavState(BaseModel):
     timeline_offset_min: float = 0.0
 
 
+#: A comms-check call: "interphone check", "radio check", "comms check" and the
+#: like, but not a report that one is complete ("interphone check complete").
+COMMS_CHECK_CALL = re.compile(
+    r"\b(?:interphone|radio|comms?|communications)\s+check\b(?!\s+(?:is\s+)?complete)", re.IGNORECASE)
+
+
+class CommsCheck(BaseModel):
+    """The comms check on one net (Phase 3; target design §2 item 6).
+
+    The station running the check calls each member and each member
+    acknowledges.  Both are recognised from the net's traffic as it is posted
+    (:meth:`World.observe_transmissions`), so no tool records them: a call is a
+    transmission from ``station`` to a member that names a comms check; an
+    acknowledgement is the called member's first transmission back to
+    ``station`` on that net while its call is outstanding.
+    """
+    net: str
+    station: str
+    #: Members in the order they were first called.
+    called: list[str] = Field(default_factory=list)
+    #: Members in the order they acknowledged.
+    acknowledged: list[str] = Field(default_factory=list)
+
+    @property
+    def pending(self) -> list[str]:
+        return [m for m in self.called if m not in self.acknowledged]
+
+
 class World(BaseModel):
     clock_min: float = 0.0
     aircraft: Aircraft = Field(default_factory=Aircraft)
@@ -163,6 +192,8 @@ class World(BaseModel):
     #: An incapacitated seat's actions are refused at the guard, so its duties
     #: must be reassigned (Phase 2).
     incapacitated: list[str] = Field(default_factory=list)
+    #: The comms check on each net, keyed by net id (Phase 3).
+    comms_checks: dict[str, CommsCheck] = Field(default_factory=dict)
     #: Audit entries produced since the world was loaded.  Not part of the
     #: persisted state: the graph drains it into its ``events`` channel.
     journal: list[dict] = Field(default_factory=list, exclude=True)
@@ -326,6 +357,70 @@ class World(BaseModel):
 
     def _did(self, actor: str, action: str, **detail: Any) -> None:
         self._log("action", **self._who(actor), action=action, **detail)
+
+    # ------------------------------------------------------------------
+    # Comms check (Phase 3)
+    # ------------------------------------------------------------------
+
+    def comms_check_station(self, net_id: str) -> str | None:
+        """Who runs the comms check on a net: its control station, or for a net
+        with none (a radio net to an outside station), its first member aboard
+        the aircraft."""
+        for net in self.roster.nets:
+            if net.id == net_id:
+                if net.control:
+                    return net.control
+                aboard = [m for m in net.members if self.roster.interphone_of(m) is not None]
+                return aboard[0] if aboard else None
+        return None
+
+    def observe_transmissions(self, messages: list[dict]) -> None:
+        """Record comms-check calls and acknowledgements in posted traffic.
+
+        Called by the crew node with the messages a turn posted, in sequence
+        order.  Each call and acknowledgement is journalled
+        (``comms_check_call`` / ``comms_check_ack``) so the Phase 3 gate can
+        count them and check their order.
+        """
+        from .comms import INTERPHONE, RADIO
+
+        for message in messages:
+            sender, body = message.get("sender"), str(message.get("body", ""))
+            recipients = list(message.get("to") or [])
+            for net in self.roster.nets:
+                channel = INTERPHONE if net.kind == "interphone" else RADIO
+                if message.get("channel") != channel or sender not in net.members:
+                    continue
+                station = self.comms_check_station(net.id)
+                if station is None:
+                    continue
+                check = self.comms_checks.get(net.id) or CommsCheck(net=net.id, station=station)
+                if sender == station and COMMS_CHECK_CALL.search(body):
+                    for member in recipients:
+                        if member in net.members and member != station and member not in check.called:
+                            check.called.append(member)
+                            self._log("comms_check_call", net=net.id, station=station, member=member,
+                                      seq=message.get("seq"))
+                elif sender in check.pending and station in recipients:
+                    check.acknowledged.append(sender)
+                    self._log("comms_check_ack", net=net.id, station=station, member=sender,
+                              seq=message.get("seq"),
+                              in_order=check.acknowledged == check.called[:len(check.acknowledged)])
+                if check.called:
+                    self.comms_checks[net.id] = check
+
+    def net_checked(self, kind: str) -> bool:
+        """Every member of every net of this kind has acknowledged its check
+        station.  True when the order has no such net."""
+        for net in self.roster.nets:
+            if net.kind != kind:
+                continue
+            station = self.comms_check_station(net.id)
+            check = self.comms_checks.get(net.id)
+            owed = [m for m in net.members if m != station]
+            if owed and (check is None or not set(owed) <= set(check.acknowledged)):
+                return False
+        return True
 
     def drain_journal(self) -> list[dict]:
         entries, self.journal = self.journal, []
@@ -1437,6 +1532,10 @@ CONDITIONS: dict[str, tuple[str, tuple[str, ...], Callable[[World], bool]]] = {
                               lambda w: w.engines_operative == 4),
     "fuel_above_reserve": ("Fuel above minimum reserve", (AC,),
                            lambda w: w.aircraft.fuel_lbs > data.MINIMUM_RESERVE_LBS),
+    "interphone_check": ("Interphone check complete: every crew member has acknowledged COMMANDER", (AC,),
+                         lambda w: w.net_checked("interphone")),
+    "radio_check": ("Radio check with ATC complete", (CP, ATC_ROLE),
+                    lambda w: w.net_checked("radio")),
 }
 
 

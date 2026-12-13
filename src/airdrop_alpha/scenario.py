@@ -40,6 +40,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # ignore/note turns without a model call.  Off reproduces the full-context
     # baseline for comparison.
     "attention_step": True,
+    # Wake rules (graph/wake.py): wake a card-policy seat with no traffic when
+    # a procedure it runs comes due or a condition it had met is lost.
+    "wake_rules": True,
 }
 
 # Order of items that share a time.

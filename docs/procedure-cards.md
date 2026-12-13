@@ -59,8 +59,35 @@ holds the grant now, so a reassignment moves the step and the card with it.
 | Standing | callsign, agent id, role, position, nets, current authorized actions | roster, grant model |
 | Procedure in hand | the card, with YOU on the seat's steps and each completion condition met or not | card set, world |
 | Handoff | status of the role's cards this phase; recorded state (GO, clearances, checklists, CARP, door, authorizations, releases, holds, incapacitation, reassigned grants); the seat's traffic since the phase began (last 8); its refused actions this phase | world, message log, events |
-| Now | time and phases, incoming traffic, overheard traffic | as under the mission-log policy |
+| Now | time and phases, why the seat was woken if no traffic woke it, incoming traffic, overheard traffic | as under the mission-log policy; wake rules |
 
 Nothing in the handoff comes from the agent's own account of its turns. The
 mission log is still recorded in state (for scoring and for the mission-log
 policy), but it is not sent.
+
+## Card sets
+
+| Set | Cards | Flown by |
+|---|---|---|
+| `airdrop_alpha_v1` | 12 | GeneralistV2, ScriptedNominalCardV1 |
+| `airdrop_alpha_v2` | v1 plus `interphone-check` and `radio-check` (14) | GeneralistV3, ScriptedNominalCardV2 (`--crew scripted-card`) |
+
+A card set file is never edited once a type flies it: a change is a new set and
+a new type version.
+
+## Wake rules
+
+A seat flown under the card policy also takes a turn with no traffic when
+(`graph/wake.py`, setting `wake_rules`, default on):
+
+- **its procedure comes due**: the card in hand with no traffic is one its role
+  runs, is not recurring, is not complete, and is not the card it last had in
+  hand (a phase start, or the procedure before it completing);
+- **a condition it had met is lost**: a completion condition of a card its role
+  runs in this phase was met at its last turn and is not now.
+
+The scheduler checks only when the crew is quiet and the clock is about to move,
+and skips a seat the next timeline item will address anyway. Each wake is a
+`wake` event, and the turn it produces records `wake` with the reasons, which
+also open the NOW section of the prompt. Mission-log seats are never woken.
+

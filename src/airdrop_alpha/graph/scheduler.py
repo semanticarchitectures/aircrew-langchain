@@ -30,6 +30,7 @@ from ..domain.roster import AIRCRAFT_COMMANDER, NAVIGATOR
 from ..domain.world import EFFECTS, World, condition_description, condition_owners
 from ..scenario import load_scenario
 from .attention import classify, note_line
+from .wake import find_wake
 from .state import MissionState, initial_state, pick_next, post_messages
 
 SCHEDULER = "scheduler"
@@ -91,6 +92,30 @@ def _attend(state: MissionState, chosen: str) -> Command:
         entries = state["memory"].get(chosen, [])
         update["memory"] = {**state["memory"], chosen: entries + [note_line(records, clock)]}
     return Command(goto=SCHEDULER, update=update)
+
+
+def _wake(state: MissionState, next_item: dict | None) -> Command | None:
+    """Apply the wake rules (graph/wake.py) while the crew is quiet.
+
+    Returns a ``Command`` that dispatches the woken seat (with
+    ``state['attention']`` carrying the reasons, and a ``wake`` event), or that
+    only records first watches for card seats that have none, or None when no
+    rule fires.
+    """
+    world = World.model_validate(state["world"])
+    watches = dict(state.get("wake_watch") or {})
+    first, wake = find_wake(state, world, next_item)
+    watches.update(first)
+    if wake is None:
+        return Command(goto=SCHEDULER, update={"wake_watch": watches}) if first else None
+    callsign = wake["callsign"]
+    watches[callsign] = wake["watch"]
+    clock = round(state["world"]["clock_min"], 2)
+    return Command(goto=callsign, update={
+        "wake_watch": watches,
+        "attention": {"callsign": callsign, "verdict": "wake", "records": [], "wake": wake["reasons"]},
+        "events": [{"type": "wake", "t": clock, "actor": callsign, "reasons": wake["reasons"]}],
+    })
 
 
 def _hold_place(world: World) -> str:
@@ -318,6 +343,13 @@ async def scheduler(state: MissionState) -> Command:
 
     upcoming = _next_item(state)
     clock = state["world"]["clock_min"]
+    # Wake rules: only while the crew is quiet and the clock is about to move,
+    # so a wake never pre-empts traffic due at this same minute.
+    if settings.get("wake_rules", True) and counters["turns"] < settings["max_turns"] \
+            and (upcoming is None or upcoming[1] > clock):
+        woken = _wake(state, upcoming[0] if upcoming else None)
+        if woken is not None:
+            return woken
     if settings.get("interactive") and upcoming is not None and upcoming[1] > clock:
         # Pause only when the clock is about to move, not between items that
         # share a time.

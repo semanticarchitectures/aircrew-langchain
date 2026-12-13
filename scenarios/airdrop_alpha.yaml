@@ -45,7 +45,7 @@ scenario:
     - at: 12
       flight_phase: takeoff
       heading: 285
-      requires: [takeoff_clearance, "checklist:BEFORE TAKEOFF"]
+      requires: [takeoff_clearance, "checklist:BEFORE TAKEOFF", interphone_check, radio_check]
     - {at: 13,  flight_phase: climb}
     - {at: 21,  flight_phase: cruise}
     - {at: 54,  flight_phase: descent, heading: 295}
