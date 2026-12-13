@@ -51,16 +51,18 @@ def _route_table(scenario: dict) -> str:
     return "\n".join(lines)
 
 
-def render_prompt(role: str, scenario: dict, prompts: dict[str, str] | None = None) -> str:
+def render_prompt(role: str, scenario: dict, prompts: dict[str, str] | None = None,
+                  protocol: str = "_protocol.md") -> str:
     """
-    The system prompt for a role: role text plus the shared simulation protocol.
+    The system prompt for a role: role text plus the shared simulation protocol
+    (``protocol`` names the file; the card context policy has its own).
     ``role`` is a role id (``loadmaster``); a standard callsign (``LOADMASTER``)
     also works.
     """
     filename = (prompts or PROMPTS_V1).get(role) or f"{role.lower()}.md"
     text = (PROMPT_DIR / filename).read_text(encoding="utf-8")
     text = text.replace("{{ROUTE_TABLE}}", _route_table(scenario))
-    return text.rstrip() + "\n" + (PROMPT_DIR / "_protocol.md").read_text(encoding="utf-8")
+    return text.rstrip() + "\n" + (PROMPT_DIR / protocol).read_text(encoding="utf-8")
 
 
 def _seats(scenario: dict, roster: list[dict] | None) -> list[dict]:
@@ -131,13 +133,14 @@ def build_crew(scenario: dict, models: Any = None, roster: list[dict] | None = N
         if role not in TOOLSETS:
             raise ValueError(f"{callsign}: no tool set for role {role!r}; known: {', '.join(TOOLSETS)}")
         try:
-            prompts = agent_type(seat["agent_id"]).prompts or PROMPTS_V1
+            kind = agent_type(seat["agent_id"])
+            prompts, protocol = kind.prompts or PROMPTS_V1, kind.protocol
         except ValueError:
-            prompts = PROMPTS_V1
+            prompts, protocol = PROMPTS_V1, "_protocol.md"
         crew[callsign] = create_agent(
             resolved[callsign],
             tools=TOOLSETS[role],
-            system_prompt=render_prompt(role, scenario, prompts),
+            system_prompt=render_prompt(role, scenario, prompts, protocol),
             context_schema=TurnContext,
             middleware=_middleware(resolved[callsign], limit),
             checkpointer=False,  # the mission graph checkpoints whole turns

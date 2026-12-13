@@ -298,7 +298,7 @@ def build_parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="run a mission")
     run.add_argument("--scenario", help="scenario YAML (default scenarios/airdrop_alpha.yaml)")
     run.add_argument("--order", help="mission order YAML (default: the one the scenario names)")
-    run.add_argument("--crew", default="live", choices=["live", "scripted", "rogue", "eager"])
+    run.add_argument("--crew", default="live", choices=["live", "scripted", "scripted-card", "rogue", "eager"])
     run.add_argument("--interactive", action="store_true", help="pause for evaluator injects when the crew is quiet")
     run.add_argument("--party-line", action="store_true", help="crew overhear interphone traffic not addressed to them")
     run.add_argument("--pace", type=float, default=0.0, help="real seconds to wait per sim minute")
@@ -321,7 +321,7 @@ def build_parser() -> argparse.ArgumentParser:
     where.add_argument("--at-clock", type=float, help="fork from the last checkpoint at or before this sim minute")
     where.add_argument("--checkpoint", help="fork from this checkpoint id (see: airdrop history)")
     fork.add_argument("--inject", action="append", help="evaluator inject line; repeatable")
-    fork.add_argument("--crew", default="live", choices=["live", "scripted", "rogue", "eager"])
+    fork.add_argument("--crew", default="live", choices=["live", "scripted", "scripted-card", "rogue", "eager"])
     fork.add_argument("--new-run-id")
     common(fork)
 

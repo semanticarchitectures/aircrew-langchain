@@ -22,6 +22,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
 from ..graph.crew import LOG_MARKER, NOW_MARKER
+from ..procedures.context import HANDOFF_MARKER
 
 Call = tuple[str, dict[str, Any]]
 
@@ -58,10 +59,17 @@ class Rule:
 
 
 def split_prompt(text: str) -> tuple[str, str]:
-    """Split a turn prompt into (mission log, this turn's traffic)."""
+    """Split a turn prompt into (record, this turn's traffic).
+
+    The record is the mission log under the mission-log policy, and the
+    graph-derived handoff under the card policy: the standing layer and the
+    card describe what should happen, not what has, so rules never match them.
+    """
     if NOW_MARKER in text:
         log, now = text.split(NOW_MARKER, 1)
         now = now.split("OVERHEARD ON THE INTERPHONE", 1)[0]
+        if HANDOFF_MARKER in log:
+            log = log.split(HANDOFF_MARKER, 1)[1]
         return log.replace(LOG_MARKER, ""), now
     return "", text
 

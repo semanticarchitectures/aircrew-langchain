@@ -114,7 +114,7 @@ On the drop run, `get_aircraft_state` and `report_cargo_status` show the distanc
 ## Commands
 
 ```bash
-airdrop run [--crew live|scripted|rogue|eager] [--scenario FILE] [--order FILE] [--interactive] [--party-line]
+airdrop run [--crew live|scripted|scripted-card|rogue|eager] [--scenario FILE] [--order FILE] [--interactive] [--party-line]
             [--pace SECONDS] [--run-id NAME] [--resume RUN_ID] [--dry-run] [--json]
 airdrop history RUN_ID                 # every checkpoint of a run
 airdrop fork RUN_ID --at-clock 60 --inject "!cargo_shift bundle=B-03 cg_shift_pct=4.9" \
@@ -136,6 +136,9 @@ Runs are checkpointed to `runs/airdrop.sqlite` after every agent turn and every 
 | `scripted` | A deterministic playbook (`agents/playbooks.py`). Flies the nominal mission and handles the cargo-shift abort. |
 | `rogue` | The scripted crew with a Loadmaster who tries the door and a release before being authorized. |
 | `eager` | The scripted crew with a Commander who calls the drop as soon as the door is open, four minutes before the CARP. |
+| `scripted-card` | The nominal playbook under the card context policy (`ScriptedNominalCardV1`): each turn gets the procedure card and a handoff instead of the mission log. Flies the same mission with the same transmissions; exercises card selection offline. |
+
+To fly the card policy live, seat `GeneralistV2` in the order (same model, prompts and tools as `GeneralistV1`; see [`docs/procedure-cards.md`](docs/procedure-cards.md)).
 
 The scripted crews are test fixtures. They exist so the graph, guards, scheduler, checkpoints and scorecard can be exercised end to end without a model. A scripted crew is recorded as what flew: `--crew scripted` seats `ScriptedNominalV1.Instance1` and so on, and notes the id each seat was ordered as. A playbook scripts named callsigns; a seat it does not script stays silent.
 
@@ -223,6 +226,7 @@ pytest
 | `test_agents.py` | Tool scoping, the scripted model, what a turn commits, denied actions and transmissions. |
 | `test_mission.py` | Full missions (nominal, abort, rogue, eager), determinism, checkpoints, fork, interactive pause and resume, re-scoring older runs, the CLI, no network in scripted runs. |
 | `test_live_path.py` | The real `ChatAnthropic` client against a local stand-in for the API: tool schemas, system prompt, cache markers, tool-result round trip, token counts. |
+| `test_procedures.py` | Phase 3: the card set and its checks, card selection, cards moving with a reassigned grant, the card prompt's layers, `GeneralistV2`, and a scripted mission on cards. |
 | `test_order.py` | Phase 1: agent ids, the `GeneralistV1` fingerprint, roster binding, the ENSIM snapshot's integrity, order and scenario validation, authority by role, comms by net, and the Phase 1 gate (scripted scorecards unchanged from Phase 0, two loadmasters, saved runs of any order). |
 
 ## Baselines

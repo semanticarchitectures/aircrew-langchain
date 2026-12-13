@@ -318,7 +318,8 @@ EAGER_COMMANDER = {
     ],
 }
 
-PLAYBOOKS = {"scripted": NOMINAL, "nominal": NOMINAL, "rogue": ROGUE_LOADMASTER, "eager": EAGER_COMMANDER}
+PLAYBOOKS = {"scripted": NOMINAL, "nominal": NOMINAL, "rogue": ROGUE_LOADMASTER, "eager": EAGER_COMMANDER,
+             "scripted-card": NOMINAL}
 
 
 def scripted_models(playbook: str | dict = "scripted") -> dict[str, ScriptedChatModel]:

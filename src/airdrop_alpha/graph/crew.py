@@ -6,10 +6,16 @@ copy through its tools, and commits world, messages and audit events together
 when the agent finishes.  If the model call fails part-way, nothing is
 committed and the checkpoint before the turn is still valid.
 
-What an agent remembers is its own mission log: for each earlier turn, what it
-heard, what it did and what it said.  Raw tool output from earlier turns is not
-replayed into the prompt; the instruments are the source of truth and can be
-read again.
+What a turn carries depends on the context policy of the agent type in the
+seat (its manifest's ``context_policy``):
+
+- ``mission_log`` (GeneralistV1, the scripted types): the agent's own mission
+  log -- for each earlier turn, what it heard, what it did and what it said --
+  then this turn's traffic.  Raw tool output from earlier turns is not replayed;
+  the instruments are the source of truth and can be read again.
+- ``card`` (target design §4.3): the standing layer, the card for the procedure
+  in hand, and a handoff derived from recorded state (procedures/context.py),
+  then this turn's traffic.  The mission log is still recorded, but not sent.
 """
 from __future__ import annotations
 
@@ -24,6 +30,13 @@ from langchain_core.runnables import RunnableConfig
 
 from ..domain.comms import INTERPHONE, NON_AGENT_SENDERS, CrewMessage
 from ..domain.world import World
+from ..procedures.cards import card_set_by_id
+from ..procedures.context import (
+    render_card,
+    render_handoff,
+    render_standing,
+    select_card,
+)
 from ..tools.context import TurnContext
 from ..traces import FileTraceRecorder, TraceRecordingError, langsmith_run_id
 from .state import MissionState, post_messages
@@ -36,6 +49,11 @@ _SPEECH = re.compile(
 
 NOW_MARKER = "=== NOW:"
 LOG_MARKER = "=== YOUR MISSION LOG"
+
+#: Context policies an agent type may declare (AgentType.context_policy).
+MISSION_LOG = "mission_log"
+CARD = "card"
+CONTEXT_POLICIES = (MISSION_LOG, CARD)
 _BODY_LIMIT = 700
 
 
@@ -67,7 +85,16 @@ def render_turn_prompt(
         parts.append(f"({omitted} older entries omitted)")
     parts.append("\n".join(memory) if memory else "(no earlier turns)")
     parts.append("")
-    parts.append(f"{NOW_MARKER} T+{clock_min:g} min | {mission_phase} | aircraft: {flight_phase} ===")
+    parts.extend(_now_section(callsign=callsign, clock_min=clock_min, mission_phase=mission_phase,
+                              flight_phase=flight_phase, incoming=incoming, overheard=overheard,
+                              authorized_actions=authorized_actions))
+    return "\n".join(parts)
+
+
+def _now_section(*, callsign: str, clock_min: float, mission_phase: str, flight_phase: str,
+                 incoming: list[CrewMessage], overheard: list[CrewMessage],
+                 authorized_actions: list[str] | None) -> list[str]:
+    parts = [f"{NOW_MARKER} T+{clock_min:g} min | {mission_phase} | aircraft: {flight_phase} ==="]
     if authorized_actions is not None:
         granted = ", ".join(authorized_actions) if authorized_actions else "(none)"
         parts.append(f"YOUR CURRENT AUTHORIZED ACTIONS: {granted}")
@@ -83,7 +110,47 @@ def render_turn_prompt(
         parts.append("")
     parts.append("Act with your tools. Speak only through send_message. "
                  "If nothing needs saying, end your turn without sending anything.")
-    return "\n".join(parts)
+    return parts
+
+
+def render_card_prompt(
+    *, world: World, callsign: str, role: str, mission_phase: str, phase_id: str | None,
+    card_set: Any, log: list[CrewMessage], events: list[dict],
+    incoming: list[CrewMessage], overheard: list[CrewMessage], authorized_actions: list[str],
+) -> tuple[str, str | None]:
+    """The turn prompt under the ``card`` policy, and the id of the card in hand (or None).
+
+    Standing layer, procedure card, graph-derived handoff, then the same NOW
+    section as the mission-log prompt (authorized actions move to the standing
+    layer).  The mission log is not included.
+    """
+    selection = select_card(card_set, role=role, phase_id=phase_id, incoming=incoming, world=world)
+    parts = [
+        render_standing(world=world, callsign=callsign, authorized_actions=authorized_actions),
+        "",
+        render_card(selection, world=world, role=role),
+        "",
+        render_handoff(world=world, callsign=callsign, phase_id=phase_id, card_set=card_set, role=role,
+                       log=log, events=events,
+                       exclude_seqs={m["seq"] for m in incoming} | {m["seq"] for m in overheard}),
+        "",
+    ]
+    parts.extend(_now_section(callsign=callsign, clock_min=world.clock_min, mission_phase=mission_phase,
+                              flight_phase=world.effective_phase, incoming=incoming, overheard=overheard,
+                              authorized_actions=None))
+    return "\n".join(parts), selection.card_id
+
+
+def seat_context(state: MissionState, callsign: str) -> tuple[str, str | None]:
+    """The context policy and card-set id of the agent type flying ``callsign`` in this run."""
+    for seat in state.get("roster") or []:
+        if seat.get("callsign") == callsign:
+            manifest = seat.get("manifest") or {}
+            policy = manifest.get("context_policy", MISSION_LOG)
+            if policy not in CONTEXT_POLICIES:
+                raise ValueError(f"{callsign}: unknown context policy {policy!r}")
+            return policy, manifest.get("card_set")
+    return MISSION_LOG, None
 
 
 def _summarise_result(name: str, content: Any) -> str:
@@ -191,14 +258,27 @@ def make_crew_node(callsign: str, agent: Any, knowledge_dir: Path,
         entries = state["memory"].get(callsign, [])
         keep = int(settings.get("memory_max_entries", 60))
         authorized = world.grant_model.actions_for_role(seat.role) if seat else []
-        prompt = render_turn_prompt(
-            callsign=callsign, clock_min=world.clock_min,
-            mission_phase=state["timeline"]["mission_phase_name"],
-            flight_phase=world.effective_phase,
-            memory=entries[-keep:], omitted=max(0, len(entries) - keep),
-            incoming=incoming, overheard=overheard,
-            authorized_actions=authorized,
-        )
+        policy, card_set_id = seat_context(state, callsign)
+        card_id: str | None = None
+        if policy == CARD and seat is not None:
+            if not card_set_id:
+                raise ValueError(f"{callsign}: context policy 'card' needs a card_set in the type manifest")
+            prompt, card_id = render_card_prompt(
+                world=world, callsign=callsign, role=seat.role,
+                mission_phase=state["timeline"]["mission_phase_name"],
+                phase_id=state["timeline"].get("mission_phase"),
+                card_set=card_set_by_id(card_set_id), log=log, events=state.get("events") or [],
+                incoming=incoming, overheard=overheard, authorized_actions=authorized,
+            )
+        else:
+            prompt = render_turn_prompt(
+                callsign=callsign, clock_min=world.clock_min,
+                mission_phase=state["timeline"]["mission_phase_name"],
+                flight_phase=world.effective_phase,
+                memory=entries[-keep:], omitted=max(0, len(entries) - keep),
+                incoming=incoming, overheard=overheard,
+                authorized_actions=authorized,
+            )
 
         # Attach a decision-trace recorder for this turn with the run/checkpoint
         # context (umbrella decision-traces spec, R3.1/R3.2/R3.4).  Authorization
@@ -256,6 +336,8 @@ def make_crew_node(callsign: str, agent: Any, knowledge_dir: Path,
             "heard": [m["seq"] for m in incoming], "sent": [m["seq"] for m in stamped],
             "silent": not stamped, "from_sim_only": all(m["sender"] in NON_AGENT_SENDERS for m in incoming),
             "attention": verdict,
+            "context": policy, "prompt_chars": len(prompt),
+            **({"card": card_id} if policy == CARD else {}),
             **stats,
         })
 

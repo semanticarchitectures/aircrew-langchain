@@ -3,9 +3,8 @@
 **Status:** v0.2, 2026-11-06. Section 2 records decisions Kevin made in the
 design discussion of 2026-10-04. Section 3 records positions Claude proposed that
 were not objected to but not explicitly confirmed. Section 6 lists what is still
-open. Phases 0 and 1 are built (branch `phase-1/mission-order`); Section 5 says
-what each delivered and what was decided while building it. Phases 2 to 5 are not
-built.
+open. Phases 0 to 2 are built and Phase 3 is in progress; Section 5 says what each
+delivered and what was decided while building it. Phases 4 and 5 are not built.
 
 This repository is a component of the Acquisition Knowledge System. Its Phases
 1 and 2 gate AKS milestone D1, and Phases 3 to 5 gate D2.
@@ -282,6 +281,47 @@ rules. Add the comms check to the mission.
 repeated live runs, card-only context is compared with full context on turns,
 tokens and extra transmissions; idle turns fall below the baseline's 37 of 102;
 the attention log shows no missed required action.
+
+*In progress (branches `phase-3/*`).*
+
+- **PR 1, attention step** (merged, #8): `graph/attention.py`, called from the
+  scheduler before each turn; setting `attention_step`, default on. Addressed
+  traffic always wakes the model: suppressing group-broadcast turns stalled the
+  scripted mission, because recipients owe readbacks by role.
+- **PR 2, procedure cards and card-scoped context.** Card model, loader and
+  checks in `procedures/cards.py`; card set `procedures/airdrop_alpha_v1.cards.yaml`
+  (12 cards, each citing the knowledge sections it follows); format in
+  [`procedure-cards.md`](procedure-cards.md). Under the `card` context policy a
+  turn carries the standing layer, the card in hand and a handoff derived from
+  recorded state, not the mission log (`procedures/context.py`,
+  `graph/crew.py`). The scripted crew flies the mission on cards with identical
+  transmissions and scorecard and 42% fewer turn-prompt characters (246k
+  against 425k over 84 turns; the system prompt is the same under both).
+- PR 3, wake rules and the comms-check card; PR 4, the Phase 3 gate. Not built.
+
+Decided while building PR 2:
+
+- **Context policy belongs to the agent type, not to a scenario setting.**
+  Decision 8 makes context management part of what an id names, so the card
+  policy is a new version, `GeneralistV2`: V1's model, role prompts, tools and
+  middleware, with the card policy, card set `airdrop_alpha_v1` and a protocol
+  text that describes the new context. Its fingerprint covers the card-set file,
+  so editing a card needs a new version. `GeneralistV1` and its fingerprint are
+  unchanged, and the gate comparison is V1 against V2 in the same seats.
+- **The mission log is still recorded** under the card policy; it is not sent.
+- **Steps follow grants.** A step whose tool is a granted action is shown as done
+  by the role holding the grant now. This builds the Section 3 proposal that the
+  card moves with a grant; monitoring duty does not move yet.
+- **The scripted crew's record is the handoff.** Its rules that test what was
+  "logged" read the handoff under the card policy, never the card, so a tool
+  named on a card is not mistaken for a tool used.
+- Turn events now record `context` and `prompt_chars`, and `card` under the card
+  policy, for the gate's comparison.
+
+Known limits of PR 2: the card in hand is chosen by phase, completion and
+message triggers, not by tracking which procedure each agent has started, so a
+readback that closes one card can be shown the next open card (the handoff still
+shows the first as complete). Only the airdrop-alpha mission has cards.
 
 **Phase 4. Validated examples and evaluation.** Segment extraction, claim check
 against recorded state, sign-off flag, example library, shared phase cards.
