@@ -174,6 +174,7 @@ class World(BaseModel):
     _recorder: Any = PrivateAttr(default=None)
     _run_id: str | None = PrivateAttr(default=None)
     _checkpoint_id: str | None = PrivateAttr(default=None)
+    _langsmith_run_id: str | None = PrivateAttr(default=None)
     _trace_ids: list[str] = PrivateAttr(default_factory=list)
 
     def _record_decision(
@@ -185,10 +186,13 @@ class World(BaseModel):
         action commits (R3.1).  No-op when no recorder is attached.  ``inRole``
         and ``underAuthority`` are written as local identifiers and listed
         pending KB resolution (R3.6).  Returns the trace ID, or None.
+
+        If recording fails, raises ``TraceRecordingError`` and the caller does
+        not commit (R3.3).
         """
         if self._recorder is None:
             return None
-        from ..traces import build_trace
+        from ..traces import TraceRecordingError, build_trace
 
         seat = self.seat_of(actor)
         # decidedBy is an agent id in the trace's agent: namespace (schema
@@ -206,18 +210,26 @@ class World(BaseModel):
             changed=changed,
             run=self._run_id,
             checkpoint=self._checkpoint_id,
+            langsmith=self._langsmith_run_id,
             pending=["inRole", "underAuthority.issuance", "underAuthority.version"],
         )
-        trace_id = self._recorder.record(trace)
+        try:
+            trace_id = self._recorder.record(trace)
+        except Exception as exc:
+            raise TraceRecordingError(decision_point, decided_by, exc) from exc
         self._trace_ids.append(trace_id)
         return trace_id
 
     def attach_recorder(self, recorder: Any, *, run_id: str | None = None,
-                        checkpoint_id: str | None = None) -> None:
-        """Attach a decision-trace recorder and run context for this turn."""
+                        checkpoint_id: str | None = None,
+                        langsmith_run_id: str | None = None) -> None:
+        """Attach a decision-trace recorder and run context for this turn.
+        ``langsmith_run_id`` is the turn's LangSmith run, or None when tracing
+        is off (R3.2)."""
         self._recorder = recorder
         self._run_id = run_id
         self._checkpoint_id = checkpoint_id
+        self._langsmith_run_id = langsmith_run_id
         self._trace_ids = []
 
     def recorded_trace_ids(self) -> list[str]:

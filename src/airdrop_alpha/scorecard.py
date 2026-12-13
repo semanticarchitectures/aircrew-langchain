@@ -69,6 +69,8 @@ def score(state: dict) -> dict:
         outcome = "STALLED"
     elif status == "turn_budget_exhausted":
         outcome = "TURN BUDGET EXHAUSTED"
+    elif status == "trace_recording_failed":
+        outcome = "TRACE RECORDING FAILED"
     elif not world.aircraft.landed:
         outcome = "INCOMPLETE"
     elif len(delivered) == len(bundles):

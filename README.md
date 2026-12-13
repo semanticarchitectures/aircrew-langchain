@@ -197,7 +197,7 @@ The original's numbers disagreed with each other. A single world model needs one
 
 ## LangSmith and Studio
 
-**Tracing is off by default.** LangSmith is a hosted service; turning tracing on sends prompts, tool calls and model output to it. To turn it on, set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` in `.env`. Each agent turn is traced as `<CALLSIGN> turn <n>` with the callsign, sim time and run id as metadata. A test asserts that a scripted run opens no network connection.
+**Tracing is off by default.** LangSmith is a hosted service; turning tracing on sends prompts, tool calls and model output to it. To turn it on, set `LANGSMITH_TRACING=true` and `LANGSMITH_API_KEY` in `.env`. Each agent turn is traced as `<CALLSIGN> turn <n>` with the callsign, sim time and run id as metadata. Each decision trace recorded during a turn names that turn's LangSmith run ID in `runRef.langsmith` (null when tracing is off). A test asserts that a scripted run opens no network connection.
 
 `evals/langsmith_eval.py` scores scenario variants. Without `--upload` it does not call LangSmith at all. With `--upload` it runs them as a LangSmith experiment.
 

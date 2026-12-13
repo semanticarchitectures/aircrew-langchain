@@ -44,7 +44,7 @@ class MissionState(TypedDict, total=False):
     #: Decision-trace IDs recorded this run, in order (umbrella decision-traces
     #: spec R3.1).  Each ID also appears in its traces_<run>.jsonl file.
     traces: Annotated[list[str], operator.add]
-    #: running | complete | stalled | turn_budget_exhausted
+    #: running | complete | stalled | turn_budget_exhausted | trace_recording_failed
     status: str
 
 

@@ -17,6 +17,7 @@ import json
 import re
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
@@ -24,7 +25,7 @@ from langchain_core.runnables import RunnableConfig
 from ..domain.comms import INTERPHONE, NON_AGENT_SENDERS, CrewMessage
 from ..domain.world import World
 from ..tools.context import TurnContext
-from ..traces import FileTraceRecorder
+from ..traces import FileTraceRecorder, TraceRecordingError, langsmith_run_id
 from .state import MissionState, post_messages
 
 #: Final text that reads like a radio call.  If a turn ends with this and nothing
@@ -204,22 +205,30 @@ def make_crew_node(callsign: str, agent: Any, knowledge_dir: Path,
         # decisions made during the turn record a trace before they commit.
         run_id = state.get("run_id") or "run"
         checkpoint_id = (config or {}).get("configurable", {}).get("checkpoint_id")
+        # When LangSmith tracing is on, the turn runs under a run ID chosen here
+        # so each trace can name it in runRef.langsmith (task 4); None when off.
+        ls_run_id = langsmith_run_id()
         recorder = FileTraceRecorder(run=run_id, directory=traces_dir)
-        world.attach_recorder(recorder, run_id=run_id, checkpoint_id=checkpoint_id)
+        world.attach_recorder(recorder, run_id=run_id, checkpoint_id=checkpoint_id,
+                              langsmith_run_id=ls_run_id)
 
         ctx = TurnContext(world=world, actor=agent_id, knowledge_dir=knowledge_dir)
         turn_number = state["counters"]["turns"] + 1
-        result = await agent.ainvoke(
-            {"messages": [HumanMessage(prompt)]},
-            context=ctx,
-            config={
-                "recursion_limit": 4 * int(settings.get("max_model_calls_per_turn", 20)) + 10,
-                "run_name": f"{callsign} turn {turn_number}",
-                "tags": [f"role:{callsign}", f"agent:{agent_id}"],
-                "metadata": {"callsign": callsign, "agent_id": agent_id, "sim_time_min": world.clock_min,
-                             "run_id": state.get("run_id"), "turn": turn_number},
-            },
-        )
+        turn_config: dict[str, Any] = {
+            "recursion_limit": 4 * int(settings.get("max_model_calls_per_turn", 20)) + 10,
+            "run_name": f"{callsign} turn {turn_number}",
+            "tags": [f"role:{callsign}", f"agent:{agent_id}"],
+            "metadata": {"callsign": callsign, "agent_id": agent_id, "sim_time_min": world.clock_min,
+                         "run_id": state.get("run_id"), "turn": turn_number},
+        }
+        if ls_run_id is not None:
+            turn_config["run_id"] = UUID(ls_run_id)
+        try:
+            result = await agent.ainvoke({"messages": [HumanMessage(prompt)]},
+                                         context=ctx, config=turn_config)
+        except TraceRecordingError as err:
+            return _trace_failure_update(err, clock_min=world.clock_min, callsign=callsign,
+                                         agent_id=agent_id, turn=turn_number)
 
         stamped, inboxes = post_messages(ctx.outbox, log_length=len(log),
                                          inboxes={**state["inboxes"], callsign: []},
@@ -263,3 +272,33 @@ def make_crew_node(callsign: str, agent: Any, knowledge_dir: Path,
 
     crew_turn.__name__ = f"{callsign.lower()}_turn"
     return crew_turn
+
+
+#: The run status set when a decision trace cannot be recorded.
+TRACE_RECORDING_FAILED = "trace_recording_failed"
+
+
+def _trace_failure_update(err: TraceRecordingError, *, clock_min: float, callsign: str,
+                          agent_id: str, turn: int) -> dict:
+    """
+    The state update for a turn in which a decision trace could not be
+    recorded (umbrella decision-traces task 5; design, error handling).
+
+    Nothing from the turn commits: no world change, no messages, no memory
+    entry.  The failure is written to the run's events and the run ends with
+    status ``trace_recording_failed``; the scheduler routes a run that is not
+    ``running`` to END.  Traces the turn wrote before the failure stay in the
+    traces file and, absent from the run's committed state, are imported as
+    uncommitted (design, replay).
+    """
+    t = round(clock_min, 2)
+    return {
+        "events": [
+            {"type": "trace_record_failed", "t": t, "actor": callsign, "agent_id": agent_id,
+             "turn": turn, "decision_point": err.decision_point, "decided_by": err.decided_by,
+             "error": f"{type(err.cause).__name__}: {err.cause}"},
+            {"type": "run_end", "t": t, "status": TRACE_RECORDING_FAILED,
+             "detail": f"{callsign} turn {turn} discarded: {err}"},
+        ],
+        "status": TRACE_RECORDING_FAILED,
+    }
