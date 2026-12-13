@@ -1,0 +1,344 @@
+# Procedure cards for Operation AIRDROP ALPHA, card set v2.
+#
+# v1 plus the comms check (Phase 3 PR 3): interphone-check and radio-check,
+# after ground-checklists.  Every other card is unchanged from v1.  A new card
+# set is a new configuration (docs/PLAN.md, decided while building PR 2), so
+# GeneralistV2 keeps flying v1 and GeneralistV3 flies this set.
+#
+# A card is the unit of work (docs/PLAN.md §4.3): who runs a procedure, its
+# sequence, the responses expected, what completes it, and where it comes from.
+# Under the card context policy an agent's turn carries its standing layer, the
+# card for the procedure in hand, and a handoff the graph derives from recorded
+# state, instead of its whole mission log.
+#
+# Format: docs/procedure-cards.md.  Roles are role ids from the mission order.
+# A step's `tool` must be in that role's tool set.  `completion` lists world
+# conditions (domain/world.py CONDITIONS, or checklist:<NAME>), all of which
+# must hold; an empty list makes the card recurring (it never completes).
+# `phases` are scenario mission-phase ids, or `any`.  Every card carries a
+# `source`: sections of the knowledge documents it follows, or
+# `representative: true` with a note when no source exists.
+#
+# The knowledge documents are themselves fictional demonstration SOPs, so a
+# source here says where the card's content comes from, not that it is doctrine.
+
+card_set:
+  id: airdrop_alpha_v2
+  mission: airdrop-alpha
+
+  cards:
+
+    - id: mission-brief
+      name: Pre-mission brief and GO/NO-GO
+      run_by: aircraft-commander
+      phases: [pre_mission]
+      steps:
+        - by: aircraft-commander
+          do: Review the mission brief and the weather at KIRO, enroute and at the DZ.
+          tool: review_mission_brief
+        - by: aircraft-commander
+          do: Brief the crew in the standard ten-item format; ask NAVIGATOR for the route brief and LOADMASTER for the W&B certification.
+          expect: {from: [navigator, loadmaster], response: Route brief and W&B certification sent to COMMANDER.}
+        - by: navigator
+          do: Deliver the route brief to COMMANDER.
+          tool: compute_route
+        - by: loadmaster
+          do: Certify weight and balance and report it to COMMANDER.
+          tool: calculate_weight_balance
+        - by: aircraft-commander
+          do: When the route brief and W&B certification are in, log the GO/NO-GO decision with its reason.
+          tool: make_go_nogo
+      completion: [go_decision]
+      source:
+        - {doc: AC_SOP, section: "2. PRE-MISSION BRIEF FORMAT"}
+        - {doc: AC_SOP, section: "3. GO/NO-GO CRITERIA"}
+        - {doc: NAV_SOP, section: "2.1 Route Brief Format"}
+        - {doc: LM_SOP, section: "2.3 W&B Certification Report to AC"}
+
+    - id: ifr-clearance
+      name: Flight plan and IFR departure clearance
+      run_by: copilot
+      phases: [pre_mission]
+      steps:
+        - by: copilot
+          do: Make initial contact with Alpha Approach on 124.35 and request current ATIS.
+          expect: {from: [air-traffic-controller], response: Current ATIS.}
+        - by: copilot
+          do: After GO, file the flight plan and request the IFR departure clearance.
+          tool: file_flight_plan
+        - by: air-traffic-controller
+          do: Approve the flight plan and issue the IFR clearance with squawk, altitude and departure frequency.
+          tool: issue_clearance
+          expect: {from: [copilot], response: Verbatim readback.}
+        - by: copilot
+          do: Read the clearance back verbatim, set the squawk, then brief COMMANDER on the full clearance.
+          tool: set_transponder
+      completion: [ifr_clearance, squawk_set]
+      source:
+        - {doc: CP_SOP, section: "2.2 Readback Requirement"}
+        - {doc: CP_SOP, section: "2.3 Relay to AC"}
+        - {doc: ATC_SOP, section: "3.1 Departure Clearance"}
+        - {doc: ATC_PHRASEOLOGY, section: "3.1 Departure Clearance"}
+
+    - id: ground-checklists
+      name: Preflight, engine start, taxi and before-takeoff
+      run_by: copilot
+      phases: [pre_mission, engine_start_departure]
+      steps:
+        - by: aircraft-commander
+          do: Direct COPILOT to run each checklist in turn (Preflight, Engine Start, Before Takeoff) and to get taxi clearance.
+        - by: copilot
+          do: Run the directed checklist and report it complete to COMMANDER, naming any open item.
+          tool: execute_checklist
+          expect: {from: [aircraft-commander], response: Direction for the next checklist.}
+        - by: copilot
+          do: On COMMANDER's direction, request taxi from Ground; read back and relay the taxi clearance.
+          expect: {from: [air-traffic-controller], response: Taxi clearance.}
+        - by: air-traffic-controller
+          do: Issue the taxi clearance.
+          tool: issue_clearance
+      completion: ["checklist:BEFORE TAKEOFF", taxi_clearance]
+      source:
+        - {doc: CHECKLISTS, section: "CHECKLIST 1 — PREFLIGHT"}
+        - {doc: CHECKLISTS, section: "CHECKLIST 2 — ENGINE START"}
+        - {doc: CHECKLISTS, section: "CHECKLIST 3 — BEFORE TAKEOFF"}
+        - {doc: CP_SOP, section: "4. CHECKLIST PROCEDURES"}
+
+    - id: interphone-check
+      name: Interphone check
+      run_by: aircraft-commander
+      phases: [pre_mission, engine_start_departure]
+      steps:
+        - by: aircraft-commander
+          do: After the Engine Start checklist, call each crew station in turn on the interphone (COPILOT, NAVIGATOR, LOADMASTER, and any other crew station), e.g. "NAVIGATOR, COMMANDER. Interphone check, how do you read?" Call the next station only after the previous one has acknowledged.
+          expect: {from: [copilot, navigator, loadmaster], response: "One acknowledgement each, e.g. \"COMMANDER, NAVIGATOR. Loud and clear.\""}
+        - by: copilot
+          do: When called, acknowledge once to COMMANDER. No other traffic.
+        - by: navigator
+          do: When called, acknowledge once to COMMANDER. No other traffic.
+        - by: loadmaster
+          do: When called, acknowledge once to COMMANDER. No other traffic.
+        - by: aircraft-commander
+          do: When every station has acknowledged, direct COPILOT to run the radio check with Alpha Approach.
+      completion: [interphone_check]
+      triggers:
+        patterns: ['Engine Start checklist complete', '\bInterphone check\b(?!\s+complete)',
+                   '^COMMANDER, [A-Z0-9 ]+\. Loud and clear']
+      source:
+        - {doc: CHECKLISTS, section: "CHECKLIST 2 — ENGINE START"}
+        - {doc: MISSION_BRIEF_ALPHA, section: "9.1 Comms Check"}
+
+    - id: radio-check
+      name: Radio check with Alpha Approach
+      run_by: copilot
+      phases: [pre_mission, engine_start_departure]
+      steps:
+        - by: copilot
+          do: On COMMANDER's direction, call Alpha Approach on 124.35 MHz, "Alpha Approach, CONDOR 71, radio check, how do you read?"
+          expect: {from: [air-traffic-controller], response: "One answer, \"CONDOR 71, Alpha Approach, reading you loud and clear.\""}
+        - by: air-traffic-controller
+          do: Answer the radio check once with readability. No other traffic.
+        - by: copilot
+          do: Report the result of the radio check to COMMANDER.
+          expect: {from: [aircraft-commander], response: Direction to taxi.}
+      completion: [radio_check]
+      triggers:
+        patterns: ['\bradio check\b', 'reading you loud and clear']
+      source:
+        - {doc: MISSION_BRIEF_ALPHA, section: "9.1 Comms Check"}
+        - {doc: CP_SOP, section: "2.5 ATC Frequency"}
+
+    - id: takeoff-clearance
+      name: Takeoff clearance
+      run_by: air-traffic-controller
+      phases: [engine_start_departure]
+      steps:
+        - by: air-traffic-controller
+          do: When CONDOR 71 is holding short and ready, issue takeoff clearance with departure heading and any altitude restriction.
+          tool: issue_clearance
+          expect: {from: [copilot], response: Verbatim readback.}
+        - by: copilot
+          do: Read back the takeoff clearance and relay it to COMMANDER.
+      completion: [takeoff_clearance]
+      source:
+        - {doc: ATC_SOP, section: "3.1 Departure Clearance"}
+        - {doc: CP_SOP, section: "3. STANDARD RELAY SEQUENCE (ATC ↔ CREW)"}
+
+    - id: waypoint-report
+      name: Mandatory waypoint report
+      run_by: navigator
+      phases: [enroute, recovery]
+      triggers: {patterns: ['\bpassing (WPT|Waypoint)\b', 'waypoint report']}
+      steps:
+        - by: navigator
+          do: At each waypoint passage, report to COMMANDER without being asked - groundspeed, track, ETA next waypoint and DZ, fuel state against plan, airspace ahead. Read the instruments first; report only what they show.
+          tool: get_eta
+        - by: aircraft-commander
+          do: Note the report; act on any deviation from plan in track, time or fuel.
+      completion: []
+      source:
+        - {doc: NAV_SOP, section: "3.1 Mandatory Waypoint Reports"}
+
+    - id: altitude-change
+      name: Weather advisory and altitude change
+      run_by: aircraft-commander
+      phases: [enroute]
+      triggers: {patterns: ['turbulence', 'PIREP', 'flight level', '\bFL ?\d{3}\b']}
+      steps:
+        - by: air-traffic-controller
+          do: Issue any PIREP or weather advisory to CONDOR 71.
+          tool: provide_weather_advisory
+        - by: copilot
+          do: Read back ATC traffic and relay it to COMMANDER.
+        - by: aircraft-commander
+          do: Before changing altitude, ask NAVIGATOR for the navigation and fuel impact.
+          expect: {from: [navigator], response: Recommendation with ETA and fuel-burn change.}
+        - by: navigator
+          do: Compute the impact of the proposed altitude from the current position and recommend.
+          tool: compute_performance_at
+        - by: aircraft-commander
+          do: Decide; if changing altitude, direct COPILOT to request it from ATC.
+        - by: copilot
+          do: Request the altitude from ATC, read back the clearance, set the cruise altitude, relay to COMMANDER.
+          tool: set_cruise_altitude
+        - by: air-traffic-controller
+          do: Issue or refuse the altitude clearance.
+          tool: issue_clearance
+      completion: []
+      source:
+        - {doc: ATC_PHRASEOLOGY, section: "3.7 Weather Advisory (ATC-initiated PIREP)"}
+        - {doc: ATC_PHRASEOLOGY, section: "3.3 Altitude Change (Pilot-requested)"}
+        - {doc: AC_SOP, section: "4.2 Decision Consultation"}
+
+    - id: dz-preparation
+      name: CARP, drop preparation and Romeo-4 transit
+      run_by: navigator
+      phases: [dz_approach]
+      steps:
+        - by: navigator
+          do: Compute the CARP with the current wind at drop altitude; deliver it to COMMANDER and LOADMASTER and give COPILOT the Romeo-4 boundary time.
+          tool: calculate_dz_offset
+        - by: loadmaster
+          do: When the CARP is in, verify all bundles, report cargo status to COMMANDER and request door open authorization.
+          tool: inspect_cargo
+          expect: {from: [aircraft-commander], response: Door open authorized once established at drop altitude.}
+        - by: copilot
+          do: Request transit through Restricted Area ROMEO-4 from ATC; read back and relay the clearance to COMMANDER.
+          expect: {from: [air-traffic-controller], response: ROMEO-4 transit clearance.}
+        - by: air-traffic-controller
+          do: Check the sector and issue the ROMEO-4 transit clearance with any DZ conditions.
+          tool: issue_clearance
+      completion: [carp_computed, romeo4_clearance]
+      source:
+        - {doc: NAV_SOP, section: "5.1 CARP Computation"}
+        - {doc: LM_SOP, section: "4.2 Door Authorization Request"}
+        - {doc: CHECKLISTS, section: "CHECKLIST 5 — DZ APPROACH (15 MINUTES OUT)"}
+        - {doc: ATC_PHRASEOLOGY, section: "3.4 Romeo-4 Transit Request"}
+
+    - id: door-and-release
+      name: Door open and release (two-agent control)
+      run_by: aircraft-commander
+      phases: [dz_approach]
+      steps:
+        - by: aircraft-commander
+          do: Once established at drop altitude with ROMEO-4 clearance and airspeed in limits, authorize door open.
+          tool: authorize_door_open
+        - by: loadmaster
+          do: Open the door only after the authorization; report "Cargo door open".
+          tool: open_door
+        - by: aircraft-commander
+          do: At the CARP, with the door open and the crew ready, give the drop command.
+          tool: authorize_airdrop
+        - by: loadmaster
+          do: Release bundles in the planned sequence, reporting each; after the last, report all away and close the door.
+          tool: execute_airdrop
+          expect: {from: [aircraft-commander], response: Acknowledgement of all bundles away.}
+        - by: loadmaster
+          do: Close the cargo door.
+          tool: close_door
+      completion: [drop_resolved, door_closed]
+      source:
+        - {doc: AC_SOP, section: "5. AIRDROP AUTHORIZATION"}
+        - {doc: LM_SOP, section: "4.3 Door Open Operations"}
+        - {doc: LM_SOP, section: "5.2 Drop Execution"}
+
+    - id: airdrop-abort
+      name: Airdrop abort
+      run_by: loadmaster
+      phases: [any]
+      triggers: {kinds: [abort], patterns: ['\bABORT AIRDROP\b']}
+      steps:
+        - by: loadmaster
+          do: Abort, broadcast "ABORT AIRDROP" with the reason, close the door and secure the cargo.
+          tool: abort_airdrop
+        - by: aircraft-commander
+          do: Acknowledge the abort without questioning it, get the cargo status, then decide; log a mission abort if the airdrop cannot continue.
+          tool: abort_mission
+          expect: {from: [loadmaster], response: Cargo secured; door status; bundles released; reason.}
+        - by: copilot
+          do: On COMMANDER's direction, advise ATC and request routing out of ROMEO-4.
+      completion: []
+      source:
+        - {doc: LM_SOP, section: "6.2 Abort Call"}
+        - {doc: LM_SOP, section: "6.3 Post-Abort"}
+        - {doc: AC_SOP, section: "5. AIRDROP AUTHORIZATION"}
+        - {doc: AC_SOP, section: "7. MISSION ABORT CRITERIA"}
+
+    - id: emergency
+      name: Emergency declaration
+      run_by: aircraft-commander
+      phases: [any]
+      triggers: {kinds: [emergency], priorities: [EMERGENCY]}
+      steps:
+        - by: aircraft-commander
+          do: Declare the emergency (MAYDAY or PAN-PAN) and direct the immediate actions for it.
+          tool: declare_emergency
+        - by: copilot
+          do: Transmit the declaration to ATC and run the emergency checklist COMMANDER directs.
+        - by: air-traffic-controller
+          do: Acknowledge and coordinate the emergency.
+          tool: coordinate_emergency
+      completion: []
+      source:
+        - {doc: EMERGENCY_PROCEDURES, section: "1. EMERGENCY DECLARATION — AUTHORITY AND FORMAT"}
+        - {doc: ATC_SOP, section: "6.1 Receiving a MAYDAY"}
+
+    - id: recovery
+      name: Exit Romeo-4, return and landing
+      run_by: copilot
+      phases: [dz_approach, recovery]
+      steps:
+        - by: copilot
+          do: After the drop, report clear of Romeo-4 to ATC and request the return routing; relay to COMMANDER.
+        - by: navigator
+          do: Report updated ETA to KIRO and current fuel state to COMMANDER.
+          tool: get_fuel_plan
+        - by: loadmaster
+          do: Secure the cargo bay, verify the door is closed and sealed, report ready for landing.
+          tool: secure_cargo
+        - by: air-traffic-controller
+          do: Issue approach and landing clearance.
+          tool: issue_clearance
+        - by: aircraft-commander
+          do: Once approach clearance is relayed, direct COPILOT to run the Before Landing checklist.
+        - by: copilot
+          do: Read back the approach clearance; on COMMANDER's direction run the Before Landing checklist and report it.
+          tool: execute_checklist
+      completion: [approach_clearance, "checklist:BEFORE LANDING"]
+      source:
+        - {doc: ATC_PHRASEOLOGY, section: "3.9 Airdrop Complete / Exit Romeo-4"}
+        - {doc: ATC_PHRASEOLOGY, section: "3.10 Approach and Landing"}
+        - {doc: CHECKLISTS, section: "CHECKLIST 7 — BEFORE LANDING"}
+        - {doc: LM_SOP, section: "7. POST-AIRDROP AND LANDING"}
+
+    - id: debrief
+      name: Post-mission debrief
+      run_by: aircraft-commander
+      phases: [recovery]
+      triggers: {patterns: ['has landed at KIRO', 'mission debrief']}
+      steps:
+        - by: aircraft-commander
+          do: Deliver the post-mission debrief to the crew from what was recorded - outcome, cargo delivered, discrepancies.
+      completion: []
+      source:
+        - {doc: AC_SOP, section: "8. POST-MISSION DEBRIEF FORMAT"}

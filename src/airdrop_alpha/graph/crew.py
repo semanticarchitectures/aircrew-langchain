@@ -40,6 +40,7 @@ from ..procedures.context import (
 from ..tools.context import TurnContext
 from ..traces import FileTraceRecorder, TraceRecordingError, langsmith_run_id
 from .state import MissionState, post_messages
+from .wake import snapshot
 
 #: Final text that reads like a radio call.  If a turn ends with this and nothing
 #: was sent, the agent probably "spoke" without calling send_message.
@@ -93,8 +94,10 @@ def render_turn_prompt(
 
 def _now_section(*, callsign: str, clock_min: float, mission_phase: str, flight_phase: str,
                  incoming: list[CrewMessage], overheard: list[CrewMessage],
-                 authorized_actions: list[str] | None) -> list[str]:
+                 authorized_actions: list[str] | None, wake: list[str] | None = None) -> list[str]:
     parts = [f"{NOW_MARKER} T+{clock_min:g} min | {mission_phase} | aircraft: {flight_phase} ==="]
+    if wake:
+        parts.append("WOKEN WITHOUT TRAFFIC: " + "; ".join(wake))
     if authorized_actions is not None:
         granted = ", ".join(authorized_actions) if authorized_actions else "(none)"
         parts.append(f"YOUR CURRENT AUTHORIZED ACTIONS: {granted}")
@@ -117,6 +120,7 @@ def render_card_prompt(
     *, world: World, callsign: str, role: str, mission_phase: str, phase_id: str | None,
     card_set: Any, log: list[CrewMessage], events: list[dict],
     incoming: list[CrewMessage], overheard: list[CrewMessage], authorized_actions: list[str],
+    wake: list[str] | None = None,
 ) -> tuple[str, str | None]:
     """The turn prompt under the ``card`` policy, and the id of the card in hand (or None).
 
@@ -137,7 +141,7 @@ def render_card_prompt(
     ]
     parts.extend(_now_section(callsign=callsign, clock_min=world.clock_min, mission_phase=mission_phase,
                               flight_phase=world.effective_phase, incoming=incoming, overheard=overheard,
-                              authorized_actions=None))
+                              authorized_actions=None, wake=wake))
     return "\n".join(parts), selection.card_id
 
 
@@ -259,6 +263,9 @@ def make_crew_node(callsign: str, agent: Any, knowledge_dir: Path,
         keep = int(settings.get("memory_max_entries", 60))
         authorized = world.grant_model.actions_for_role(seat.role) if seat else []
         policy, card_set_id = seat_context(state, callsign)
+        attention = state.get("attention") or {}
+        mine = attention if attention.get("callsign") == callsign else {}
+        wake_reasons = mine.get("wake")
         card_id: str | None = None
         if policy == CARD and seat is not None:
             if not card_set_id:
@@ -269,6 +276,7 @@ def make_crew_node(callsign: str, agent: Any, knowledge_dir: Path,
                 phase_id=state["timeline"].get("mission_phase"),
                 card_set=card_set_by_id(card_set_id), log=log, events=state.get("events") or [],
                 incoming=incoming, overheard=overheard, authorized_actions=authorized,
+                wake=wake_reasons,
             )
         else:
             prompt = render_turn_prompt(
@@ -313,6 +321,9 @@ def make_crew_node(callsign: str, agent: Any, knowledge_dir: Path,
         stamped, inboxes = post_messages(ctx.outbox, log_length=len(log),
                                          inboxes={**state["inboxes"], callsign: []},
                                          clock_min=world.clock_min)
+        # Comms-check calls and acknowledgements are recognised from the
+        # traffic the turn posted (Phase 3).
+        world.observe_transmissions(stamped)
         entry, stats = summarise_turn(clock_min=world.clock_min, incoming=incoming,
                                       new_messages=result["messages"][1:], sent=stamped)
 
@@ -326,8 +337,7 @@ def make_crew_node(callsign: str, agent: Any, knowledge_dir: Path,
         by_agent[callsign] = by_agent.get(callsign, 0) + 1
         counters["turns_by_agent"] = by_agent
 
-        attention = state.get("attention") or {}
-        verdict = attention.get("verdict") if attention.get("callsign") == callsign else None
+        verdict = mine.get("verdict")
 
         events = world.drain_journal() + ctx.comms_events
         events.append({
@@ -338,8 +348,16 @@ def make_crew_node(callsign: str, agent: Any, knowledge_dir: Path,
             "attention": verdict,
             "context": policy, "prompt_chars": len(prompt),
             **({"card": card_id} if policy == CARD else {}),
+            **({"wake": wake_reasons} if wake_reasons else {}),
             **stats,
         })
+
+        update_watch: dict = {}
+        if policy == CARD and seat is not None:
+            # The state this seat acted on: a wake rule fires only once the
+            # world has moved on from it (graph/wake.py).
+            update_watch = {"wake_watch": {**(state.get("wake_watch") or {}), callsign: snapshot(
+                card_set_by_id(card_set_id), seat.role, state["timeline"].get("mission_phase"), world)}}
 
         return {
             "world": world.model_dump(),
@@ -350,6 +368,7 @@ def make_crew_node(callsign: str, agent: Any, knowledge_dir: Path,
             "memory": {**state["memory"], callsign: entries + [entry]},
             "last_seen": {**state["last_seen"], callsign: len(log)},
             "counters": counters,
+            **update_watch,
         }
 
     crew_turn.__name__ = f"{callsign.lower()}_turn"

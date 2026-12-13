@@ -40,6 +40,10 @@ class MissionState(TypedDict, total=False):
     #: reads it so the turn it produces records why the model was woken.  Cleared
     #: implicitly each time the scheduler sets it for the next turn.
     attention: dict[str, Any]
+    #: callsign -> the state a card-policy seat last acted on (wake rules,
+    #: graph/wake.py): ``{card, conditions}``.  Refreshed at the end of each of
+    #: its turns; a wake rule fires when the world has moved on from it.
+    wake_watch: dict[str, dict]
     counters: dict[str, Any]
     #: Decision-trace IDs recorded this run, in order (umbrella decision-traces
     #: spec R3.1).  Each ID also appears in its traces_<run>.jsonl file.
@@ -81,6 +85,7 @@ def initial_state(scenario: dict, run_id: str | None = None,
         memory={c: [] for c in callsigns},
         last_seen={c: 0 for c in callsigns},
         attention={},
+        wake_watch={},
         counters={
             "turns": 0, "burst_turns": 0, "model_calls": 0, "tool_calls": 0,
             "input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,

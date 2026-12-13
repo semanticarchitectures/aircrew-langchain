@@ -164,3 +164,20 @@ The AC will abort or divert the mission if any of the following conditions arise
 | All crew interphone | — | Interphone (internal) |
 
 All external communications (ATC) route through COPILOT only.
+
+### 9.1 Comms Check
+
+After engine start and before taxi, the crew checks both nets. Takeoff is not
+cleared until both checks are complete.
+
+1. **Interphone.** COMMANDER, as interphone net control, calls each crew station
+   in turn: COPILOT, NAVIGATOR, LOADMASTER. Call: "COPILOT, COMMANDER. Interphone
+   check, how do you read?" Each station acknowledges once: "COMMANDER, COPILOT.
+   Loud and clear." COMMANDER calls the next station only after the previous one
+   has acknowledged.
+2. **Radio.** When the interphone check is complete, COMMANDER directs COPILOT to
+   check the radio with Alpha Approach on 124.35 MHz: "Alpha Approach, CONDOR 71,
+   radio check, how do you read?" ATC answers once: "CONDOR 71, Alpha Approach,
+   reading you loud and clear." COPILOT reports the result to COMMANDER.
+
+No other traffic is needed for either check.
