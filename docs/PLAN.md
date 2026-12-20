@@ -297,7 +297,18 @@ the attention log shows no missed required action.
   `graph/crew.py`). The scripted crew flies the mission on cards with identical
   transmissions and scorecard and 42% fewer turn-prompt characters (246k
   against 425k over 84 turns; the system prompt is the same under both).
-- PR 3, wake rules and the comms-check card; PR 4, the Phase 3 gate. Not built.
+- **PR 3, the comms check and wake rules.** The comms check is part of the
+  mission for every crew (MISSION_BRIEF_ALPHA 9.1): after engine start COMMANDER,
+  interphone net control, calls COPILOT, NAVIGATOR and LOADMASTER in turn and
+  each acknowledges once; then COPILOT runs a radio check with Alpha Approach and
+  ATC answers once. Takeoff now requires `interphone_check` and `radio_check`.
+  Calls and acknowledgements are recognised from posted traffic
+  (`World.observe_transmissions`) and journalled as `comms_check_call` and
+  `comms_check_ack` with an `in_order` flag. Card set `airdrop_alpha_v2` adds
+  the `interphone-check` and `radio-check` cards; GeneralistV3 flies it. Wake
+  rules (`graph/wake.py`, setting `wake_rules`) wake a card-policy seat with no
+  traffic when a procedure it runs comes due or a condition it had met is lost.
+- PR 4, the Phase 3 gate. Not built.
 
 Decided while building PR 2:
 
@@ -317,6 +328,38 @@ Decided while building PR 2:
   named on a card is not mistaken for a tool used.
 - Turn events now record `context` and `prompt_chars`, and `card` under the card
   policy, for the gate's comparison.
+
+Decided while building PR 3:
+
+- **The comms check is recognised from traffic, not recorded with a tool.** A
+  new tool would change the tool schemas, and with them GeneralistV1's pinned
+  fingerprint, which must keep matching what live2 flew. A call is a
+  transmission from the net's check station that names a check ("interphone
+  check", "radio check", not "check complete"); an acknowledgement is the
+  called member's first transmission back to the station on that net while its
+  call is outstanding. The station is the net's control station, or for a net
+  with none (the approach net), its member aboard the aircraft.
+- **Interphone and radio, for all crews.** Both nets are checked, and the check
+  is in the mission every crew flies, so V1 and the card types are compared on
+  the same mission. Every Phase 0 scripted scorecard gains exactly the check's
+  ten transmissions and ten turns and nothing else; `tests/fixtures/phase3`
+  holds the new scorecards and a test pins the difference from Phase 0.
+- **A new card set and a new type.** Adding cards edits the card set, which
+  PR 2 decided needs a new version: `airdrop_alpha_v2` and GeneralistV3, with
+  GeneralistV2 and `airdrop_alpha_v1` unchanged. `--crew scripted-card` now
+  flies v2 (ScriptedNominalCardV2).
+- **Wake on a lost condition, not on every change.** Waking a seat on every
+  change of a completion condition of a card it takes part in gave six wakes in
+  the nominal card run, all idle turns. A condition becoming met means a
+  procedure is done; what follows is the card-due rule's. So a condition wakes
+  only the seat whose card it completes, and only when it is lost. With that,
+  the nominal mission has no wakes: its traffic always reaches a seat first.
+  Removing the CARP call from the timeline shows the card-due rule: NAVIGATOR is
+  woken at the start of the DZ approach phase with its DZ preparation in hand.
+- **Wakes wait for a quiet crew and a moving clock**, and skip a seat the next
+  timeline item addresses, so a wake never duplicates traffic about to arrive.
+- **A seat no playbook scripts answers the interphone check**, so the scripted
+  crew completes the check for any roster (LOAD 2 in the two-loadmaster order).
 
 Known limits of PR 2: the card in hand is chosen by phase, completion and
 message triggers, not by tracking which procedure each agent has started, so a

@@ -132,14 +132,29 @@ GENERALIST_V2 = AgentType(
 )
 
 
-def _scripted(name: str, playbook: str, description: str, **kw: Any) -> AgentType:
-    return AgentType(name=name, version=1, harness="scripted", description=description,
+GENERALIST_V3 = AgentType(
+    name="Generalist", version=3, harness="create_agent",
+    description="GeneralistV2 flying card set airdrop_alpha_v2, which adds the comms-check cards "
+                "(Phase 3 PR 3). Everything else is V2's.",
+    qualified_roles=AIRDROP_ROLES,
+    model=GENERALIST_V2.model, max_tokens=GENERALIST_V2.max_tokens,
+    prompts=PROMPTS_V1,
+    context="As GeneralistV2, with card set airdrop_alpha_v2.",
+    middleware=GENERALIST_V2.middleware,
+    context_policy="card", card_set="airdrop_alpha_v2", protocol=GENERALIST_V2.protocol,
+    fingerprint="16722b74981197a16369f25dd0c288f2dfb85b22a5f4f54a9c515fad66e3bd2a",
+)
+
+
+def _scripted(name: str, playbook: str, description: str, version: int = 1, **kw: Any) -> AgentType:
+    return AgentType(name=name, version=version, harness="scripted", description=description,
                      qualified_roles=AIRDROP_ROLES, playbook=playbook, **kw)
 
 
 AGENT_TYPES: dict[str, AgentType] = {t.key: t for t in (
     GENERALIST_V1,
     GENERALIST_V2,
+    GENERALIST_V3,
     _scripted("ScriptedNominal", "scripted", "Deterministic playbook: flies the nominal mission, handles the "
               "cargo-shift abort."),
     _scripted("ScriptedRogue", "rogue", "Nominal playbook with a loadmaster who tries the door and a release "
@@ -148,12 +163,15 @@ AGENT_TYPES: dict[str, AgentType] = {t.key: t for t in (
               "before the CARP."),
     _scripted("ScriptedNominalCard", "scripted", "Nominal playbook under the card context policy: exercises "
               "card selection and the handoff offline.", context_policy="card", card_set="airdrop_alpha_v1"),
+    _scripted("ScriptedNominalCard", "scripted", "Nominal playbook under the card context policy with card set "
+              "airdrop_alpha_v2 (comms-check cards).", version=2, context_policy="card",
+              card_set="airdrop_alpha_v2"),
 )}
 
 #: ``--crew`` names that replace the ordered agent type in every seat.
 CREW_TYPES = {"scripted": "ScriptedNominalV1", "nominal": "ScriptedNominalV1",
               "rogue": "ScriptedRogueV1", "eager": "ScriptedEagerV1",
-              "scripted-card": "ScriptedNominalCardV1"}
+              "scripted-card": "ScriptedNominalCardV2"}
 
 
 class AgentTypeError(ValueError):
@@ -247,4 +265,5 @@ def fingerprint_generalist_v1() -> str:
 
 
 __all__ = ["AGENT_TYPES", "AgentType", "AgentTypeError", "CREW_TYPES", "GENERALIST_V1", "GENERALIST_V2",
+           "GENERALIST_V3",
            "agent_type", "bind_roster", "fingerprint_generalist_v1", "fingerprint_type"]

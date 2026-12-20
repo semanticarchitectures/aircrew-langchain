@@ -14,7 +14,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from .agents.factory import build_crew
-from .agents.playbooks import PLAYBOOKS, scripted_models
+from .agents.playbooks import PLAYBOOKS, scripted_models, station_playbook
 from .agents.scripted import ScriptedChatModel
 from .agents.types import bind_roster
 from .graph.build import build_graph
@@ -49,7 +49,7 @@ def make_crew(scenario: dict, crew: Any = "scripted", roster: list[dict] | None 
     the name of a scripted playbook ("scripted", "rogue", "eager"), or anything
     agents.factory.resolve_models accepts (a model string, a chat model, or a
     callsign -> model dict).  A playbook scripts named callsigns; a seat it
-    does not script stays silent.
+    does not script only answers the interphone check (``station_playbook``).
     """
     seats = roster if roster is not None else make_roster(scenario, crew)
     if crew == "live":
@@ -57,7 +57,8 @@ def make_crew(scenario: dict, crew: Any = "scripted", roster: list[dict] | None 
     if isinstance(crew, str) and crew in PLAYBOOKS:
         book = scripted_models(crew)
         models = {seat["callsign"]: book.get(seat["callsign"])
-                  or ScriptedChatModel(role=seat["callsign"], playbook=[]) for seat in seats}
+                  or ScriptedChatModel(role=seat["callsign"], playbook=station_playbook(seat["callsign"]))
+                  for seat in seats}
         return build_crew(scenario, models, seats)
     return build_crew(scenario, crew, seats)
 

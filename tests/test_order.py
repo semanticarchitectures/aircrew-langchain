@@ -25,6 +25,8 @@ from .conftest import ready_for_drop
 ROOT = Path(__file__).resolve().parents[1]
 TWO_LOADMASTERS = ROOT / "scenarios" / "airdrop_alpha_two_loadmasters.order.yaml"
 PHASE0 = Path(__file__).parent / "fixtures" / "phase0"
+#: Phase 3 adds the comms check to the mission; these are the scorecards since.
+PHASE3 = Path(__file__).parent / "fixtures" / "phase3"
 
 
 def _raw_order() -> dict:
@@ -197,12 +199,41 @@ def _without_roster(card: dict) -> dict:
     ("eager", "airdrop_alpha.yaml", "eager", {}),
     ("partyline", "airdrop_alpha.yaml", "scripted", {"party_line": True}),
 ])
-async def test_scripted_scorecards_are_unchanged_from_phase_0(case, scenario_file, crew, settings):
-    """Gate: the existing mission, now run from a mission order, scores exactly as before."""
+async def test_scripted_scorecards_differ_from_phase_0_only_by_the_comms_check(case, scenario_file, crew,
+                                                                              settings):
+    """Gate: the mission, now run from a mission order, scores as it did in
+    Phase 0 except for the comms check Phase 3 added (MISSION_BRIEF_ALPHA 9.1):
+    ten more transmissions and ten more turns, and nothing else changes —
+    outcome, timing, cargo, findings, authority."""
     scenario = load_scenario(default_scenario_path().parent / scenario_file, **settings)
     result = await run_mission(scenario, crew=crew, run_id=case)
-    expected = json.loads((PHASE0 / f"{case}.scorecard.json").read_text())
-    assert json.loads(json.dumps(_without_roster(result.scorecard), default=str)) == expected
+    card = json.loads(json.dumps(_without_roster(result.scorecard), default=str))
+    assert card == json.loads((PHASE3 / f"{case}.scorecard.json").read_text())
+
+    before = _flat(json.loads((PHASE0 / f"{case}.scorecard.json").read_text()))
+    after = _flat(card)
+    changed = {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)}
+    assert changed and all(key.startswith(_COMMS_CHECK_KEYS) for key in changed), sorted(changed)
+    # the check's traffic: COMMANDER 4, COPILOT 3, NAVIGATOR 1, LOADMASTER 1, ATC 1
+    assert after["comms.messages"] - before["comms.messages"] == 10
+    assert {k.rsplit(".", 1)[1]: after[k] - before[k] for k in changed if k.startswith("comms.by_sender.")} == \
+        {"COMMANDER": 4, "COPILOT": 3, "NAVIGATOR": 1, "LOADMASTER": 1, "ATC": 1}
+    assert after["effort.agent_turns"] - before["effort.agent_turns"] == 10
+
+
+#: Scorecard keys the comms check may change: traffic and effort counts.
+_COMMS_CHECK_KEYS = ("comms.messages", "comms.by_sender.", "effort.agent_turns", "effort.turns_by_agent.",
+                     "effort.model_calls", "effort.tool_calls")
+
+
+def _flat(card: dict, prefix: str = "") -> dict:
+    out: dict = {}
+    for key, value in card.items():
+        if isinstance(value, dict):
+            out.update(_flat(value, f"{prefix}{key}."))
+        else:
+            out[f"{prefix}{key}"] = value
+    return out
 
 
 async def test_two_loadmasters_fly_the_mission():
