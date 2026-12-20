@@ -284,6 +284,41 @@ def _cmd_graph(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _cmd_gate(args: argparse.Namespace) -> int:
+    from .gate import as_json, evaluate, idle_turns, load_run, measure, render_report, transmissions
+
+    def runs(names: list[str]):
+        return [load_run(name) if Path(name).is_dir() else load_run(args.logs, name) for name in names]
+
+    scenario = load_scenario(args.scenario, order=args.order)
+    nets = scenario["order"]["nets"]
+    # The scripted nominal crew is the reference for extra transmissions: the
+    # least traffic that flies this mission.
+    reference = await run_mission(scenario, crew="scripted", run_id="gate-reference")
+    reference_count = transmissions(reference.state["log"])
+    baseline_idle = args.baseline_idle
+    if args.baseline:
+        baseline_idle = idle_turns(load_run(args.baseline).events)[1]
+    try:
+        full = [measure(r, nets, reference_count) for r in runs(args.full)]
+        card = [measure(r, nets, reference_count) for r in runs(args.card)]
+    except (FileNotFoundError, ValueError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        return 2
+    result = evaluate(full, card, baseline_idle=baseline_idle, min_runs=args.min_runs)
+    report = render_report(result) + f"\nExtra transmissions are counted against the scripted nominal crew's " \
+                                     f"{reference_count} on this mission.\n"
+    if args.out:
+        Path(args.out).write_text(report, encoding="utf-8")
+        Path(args.out).with_suffix(".json").write_text(json.dumps(as_json(result), indent=2, default=str),
+                                                       encoding="utf-8")
+    if args.json:
+        print(json.dumps(as_json(result), indent=2, default=str))
+    else:
+        print(report)
+    return 0 if result.passed else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="airdrop", description="Operation AIRDROP ALPHA on LangGraph")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -330,6 +365,21 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--db", default="runs/airdrop.sqlite")
     sc.add_argument("--json", action="store_true")
 
+    gate = sub.add_parser("gate", help="check the Phase 3 gate over recorded runs")
+    gate.add_argument("--full", nargs="+", required=True, metavar="RUN",
+                      help="full-context runs (GeneralistV1): run ids in --logs, or run directories")
+    gate.add_argument("--card", nargs="+", required=True, metavar="RUN",
+                      help="card-context runs (GeneralistV3): run ids in --logs, or run directories")
+    gate.add_argument("--logs", default="logs", help="directory the runs were recorded in")
+    gate.add_argument("--baseline", default="baselines/GeneralistV1/live2",
+                      help="baseline run whose idle turns the card runs must beat ('' for --baseline-idle)")
+    gate.add_argument("--baseline-idle", type=int, default=37, help="idle turns to beat with no --baseline")
+    gate.add_argument("--min-runs", type=int, default=3, help="runs of each configuration needed")
+    gate.add_argument("--scenario", help="scenario YAML the runs flew (default scenarios/airdrop_alpha.yaml)")
+    gate.add_argument("--order", help="mission order the runs flew (its nets are checked)")
+    gate.add_argument("--out", help="also write the report here (Markdown, plus a .json beside it)")
+    gate.add_argument("--json", action="store_true", help="print the result as JSON")
+
     sub.add_parser("graph", help="print the graph as Mermaid")
     return parser
 
@@ -339,7 +389,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "graph":
         return _cmd_graph(args)
-    handler = {"run": _cmd_run, "history": _cmd_history, "fork": _cmd_fork, "score": _cmd_score}[args.command]
+    handler = {"run": _cmd_run, "history": _cmd_history, "fork": _cmd_fork, "score": _cmd_score,
+               "gate": _cmd_gate}[args.command]
     try:
         return asyncio.run(handler(args))
     except KeyboardInterrupt:

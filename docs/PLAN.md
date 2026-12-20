@@ -308,7 +308,12 @@ the attention log shows no missed required action.
   the `interphone-check` and `radio-check` cards; GeneralistV3 flies it. Wake
   rules (`graph/wake.py`, setting `wake_rules`) wake a card-policy seat with no
   traffic when a procedure it runs comes due or a condition it had met is lost.
-- PR 4, the Phase 3 gate. Not built.
+- **PR 4, the Phase 3 gate.** `airdrop gate` (`gate.py`) reads recorded runs
+  and checks the gate; it never calls a model. `scenarios/airdrop_alpha_v3.order.yaml`
+  seats GeneralistV3 so the card configuration can be flown live. Rehearsed on
+  scripted runs of both configurations (passes). **Not yet passed:** the
+  repeated live runs it compares have not been flown (README, "The Phase 3
+  gate").
 
 Decided while building PR 2:
 
@@ -360,6 +365,31 @@ Decided while building PR 3:
   timeline item addresses, so a wake never duplicates traffic about to arrive.
 - **A seat no playbook scripts answers the interphone check**, so the scripted
   crew completes the check for any roster (LOAD 2 in the two-loadmaster order).
+
+Decided while building PR 4:
+
+- **The gate is a report on recorded runs.** Live runs are flown with
+  `airdrop run` and checked afterwards, so a run can be re-checked, and the gate
+  never spends tokens. At least three runs of each configuration by default
+  (`--min-runs`).
+- **Both configurations fly the new mission.** live2 predates the comms check,
+  so V1 is re-flown with it; live2 remains the baseline only for the idle-turn
+  limit (37 of 102), which the gate reproduces from live2's events.
+- **Idle turn**: the agent sent nothing and took no action (no `action` or
+  `guard_denied` event of its own in that turn). On live2 this is exactly the
+  37 turns and 317,170 input tokens the plan cites.
+- **Extra transmissions** are agent transmissions beyond the scripted nominal
+  crew's count on the same mission (70 with the comms check), the least traffic
+  that flies it.
+- **Comms check**, per net in the order: complete, each member acknowledged
+  once, in call order, and no other transmission by a net member on the net
+  from the first call until the check station next transmits there.
+- **Missed required action**: a timeline hold or stall whose unmet condition
+  belongs to a seat that had traffic set aside by the attention step (`ignore`
+  or `note`) since its last turn. That is the one path by which traffic reaches
+  a seat without its model seeing it.
+- **Prompt characters** are reported beside tokens: the one size measure a
+  scripted rehearsal has.
 
 Known limits of PR 2: the card in hand is chosen by phase, completion and
 message triggers, not by tracking which procedure each agent has started, so a
