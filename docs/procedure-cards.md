@@ -91,3 +91,14 @@ and skips a seat the next timeline item will address anyway. Each wake is a
 `wake` event, and the turn it produces records `wake` with the reasons, which
 also open the NOW section of the prompt. Mission-log seats are never woken.
 
+## One tool per action
+
+A step's text asks for at most the one action its `tool` performs. Under the
+card context policy an agent acts on the step's tool, so a step that names two
+actions and carries one tool can drop the other: card set v2's ATC step
+"Approve the flight plan and issue the IFR clearance" carried only
+`issue_clearance`, and a live GeneralistV3 run stalled in PREFLIGHT because ATC
+never called `approve_flight_plan`. Split such a step into one step per action.
+`tool_mismatches()` (`procedures/cards.py`) finds steps whose text names an
+action tool of the step's role that the step does not carry; card set v3 and
+later must have none (`tests/test_cards_lint.py`).

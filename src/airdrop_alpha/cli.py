@@ -369,7 +369,7 @@ def build_parser() -> argparse.ArgumentParser:
     gate.add_argument("--full", nargs="+", required=True, metavar="RUN",
                       help="full-context runs (GeneralistV1): run ids in --logs, or run directories")
     gate.add_argument("--card", nargs="+", required=True, metavar="RUN",
-                      help="card-context runs (GeneralistV3): run ids in --logs, or run directories")
+                      help="card-context runs (GeneralistV4): run ids in --logs, or run directories")
     gate.add_argument("--logs", default="logs", help="directory the runs were recorded in")
     gate.add_argument("--baseline", default="baselines/GeneralistV1/live2",
                       help="baseline run whose idle turns the card runs must beat ('' for --baseline-idle)")
