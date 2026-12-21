@@ -51,16 +51,16 @@ airdrop run --interactive            # pause when the crew goes quiet, to inject
 ### The Phase 3 gate
 
 The gate compares full context (GeneralistV1, the standard order) with card-only
-context (GeneralistV3, `scenarios/airdrop_alpha_v3.order.yaml`) over repeated
+context (GeneralistV4, `scenarios/airdrop_alpha_v4.order.yaml`) over repeated
 live runs of the same mission. Fly at least three of each, then check the gate
 over their records:
 
 ```bash
 for i in 1 2 3; do
   airdrop run --quiet --run-id gate-v1-$i
-  airdrop run --quiet --order scenarios/airdrop_alpha_v3.order.yaml --run-id gate-v3-$i
+  airdrop run --quiet --order scenarios/airdrop_alpha_v4.order.yaml --run-id gate-v4-$i
 done
-airdrop gate --full gate-v1-1 gate-v1-2 gate-v1-3 --card gate-v3-1 gate-v3-2 gate-v3-3 \
+airdrop gate --full gate-v1-1 gate-v1-2 gate-v1-3 --card gate-v4-1 gate-v4-2 gate-v4-3 \
              --out docs/phase3-gate.md
 ```
 

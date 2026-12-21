@@ -238,3 +238,35 @@ def card_set_by_id(card_set_id: str) -> CardSet:
 __all__ = ["ANY_PHASE", "CardSet", "CardSetError", "Expectation", "ProcedureCard", "SourceRef", "Step",
            "Triggers", "card_set_by_id", "card_set_path", "load_card_set", "procedures_dir",
            "validate_card_set"]
+
+
+#: Tool-name verbs that name a lookup, not an action; a step's text may mention
+#: them without the step carrying that tool.
+_LOOKUP_VERBS = frozenset({"get", "query", "read", "check", "compute", "calculate", "review"})
+
+
+def tool_mismatches(card_set: CardSet) -> list[str]:
+    """Steps whose text tells the agent to do an action whose tool the step does not carry.
+
+    Under card-only context an agent acts on the step's ``tool``, so a step that
+    names two actions and carries one tool can drop the other (card set v2's
+    ifr-clearance step: "Approve the flight plan and issue the IFR clearance"
+    with only ``issue_clearance``).  A mention is the tool name's verb followed,
+    within three words, by its object words: ``approve_flight_plan`` matches
+    "approve the flight plan", ``close_door`` matches "close the door".
+    """
+    from ..tools.toolsets import TOOLSETS
+
+    found: list[str] = []
+    for card in card_set.cards:
+        for index, step in enumerate(card.steps, start=1):
+            text = step.do.lower()
+            for tool in TOOLSETS.get(step.by, []):
+                verb, *obj = tool.name.split("_")
+                if not obj or verb in _LOOKUP_VERBS or tool.name == step.tool:
+                    continue
+                pattern = rf"\b{verb}\w*\b(?:\W+\w+){{0,3}}?\W+" + r"\W+".join(obj)
+                if re.search(pattern, text):
+                    found.append(f"{card.id} step {index} ({step.by}): text names {tool.name}, "
+                                 f"tool is {step.tool}")
+    return found

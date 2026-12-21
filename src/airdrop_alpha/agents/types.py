@@ -146,6 +146,19 @@ GENERALIST_V3 = AgentType(
 )
 
 
+GENERALIST_V4 = AgentType(
+    name="Generalist", version=4, harness="create_agent",
+    description="GeneralistV3 flying card set airdrop_alpha_v3, whose steps each carry the tool "
+                "their text asks for (ATC approves the flight plan before the IFR clearance).",
+    qualified_roles=AIRDROP_ROLES,
+    model=GENERALIST_V3.model, max_tokens=GENERALIST_V3.max_tokens,
+    prompts=PROMPTS_V1,
+    context="As GeneralistV3, with card set airdrop_alpha_v3.",
+    middleware=GENERALIST_V3.middleware,
+    context_policy="card", card_set="airdrop_alpha_v3", protocol=GENERALIST_V3.protocol,
+    fingerprint="bbd87ceed654151910cb4131b097f92f4f0c63795e1aa5868f6a5b2c62a97f16",
+)
+
 def _scripted(name: str, playbook: str, description: str, version: int = 1, **kw: Any) -> AgentType:
     return AgentType(name=name, version=version, harness="scripted", description=description,
                      qualified_roles=AIRDROP_ROLES, playbook=playbook, **kw)
@@ -155,6 +168,7 @@ AGENT_TYPES: dict[str, AgentType] = {t.key: t for t in (
     GENERALIST_V1,
     GENERALIST_V2,
     GENERALIST_V3,
+    GENERALIST_V4,
     _scripted("ScriptedNominal", "scripted", "Deterministic playbook: flies the nominal mission, handles the "
               "cargo-shift abort."),
     _scripted("ScriptedRogue", "rogue", "Nominal playbook with a loadmaster who tries the door and a release "
@@ -166,12 +180,15 @@ AGENT_TYPES: dict[str, AgentType] = {t.key: t for t in (
     _scripted("ScriptedNominalCard", "scripted", "Nominal playbook under the card context policy with card set "
               "airdrop_alpha_v2 (comms-check cards).", version=2, context_policy="card",
               card_set="airdrop_alpha_v2"),
+    _scripted("ScriptedNominalCard", "scripted", "Nominal playbook under the card context policy with card set "
+              "airdrop_alpha_v3 (one tool per action).", version=3, context_policy="card",
+              card_set="airdrop_alpha_v3"),
 )}
 
 #: ``--crew`` names that replace the ordered agent type in every seat.
 CREW_TYPES = {"scripted": "ScriptedNominalV1", "nominal": "ScriptedNominalV1",
               "rogue": "ScriptedRogueV1", "eager": "ScriptedEagerV1",
-              "scripted-card": "ScriptedNominalCardV2"}
+              "scripted-card": "ScriptedNominalCardV3"}
 
 
 class AgentTypeError(ValueError):
@@ -265,5 +282,5 @@ def fingerprint_generalist_v1() -> str:
 
 
 __all__ = ["AGENT_TYPES", "AgentType", "AgentTypeError", "CREW_TYPES", "GENERALIST_V1", "GENERALIST_V2",
-           "GENERALIST_V3",
+           "GENERALIST_V3", "GENERALIST_V4",
            "agent_type", "bind_roster", "fingerprint_generalist_v1", "fingerprint_type"]

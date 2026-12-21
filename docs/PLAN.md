@@ -366,6 +366,24 @@ Decided while building PR 3:
 - **A seat no playbook scripts answers the interphone check**, so the scripted
   crew completes the check for any roster (LOAD 2 in the two-loadmaster order).
 
+Found flying the gate (2026-12-21), fixed in card set v3:
+
+- **A live GeneralistV3 run stalled in PREFLIGHT.** Card set v2's ATC step
+  "Approve the flight plan and issue the IFR clearance" carried only
+  `issue_clearance`. ATC confirmed the clearance by voice and never called
+  `approve_flight_plan`, so no squawk was assigned and items 4 (Flight plan)
+  and 9 (ATC squawk code) never completed; COPILOT and COMMANDER correctly
+  asked for a system event that never came. Full context (GeneralistV1) does
+  not have the gap. This is a gate finding in its own right: card-only context
+  can drop an action that full context performs when a card leaves its tool out.
+- **Card set v3** gives every step the tool its text asks for (one tool per
+  action, `docs/procedure-cards.md`): ATC approves the flight plan as its own
+  step, and three LOADMASTER steps that bundled a second action are split.
+  `tool_mismatches()` is the lint; v3 has none, v2 has four.
+- **GeneralistV4** is GeneralistV3 flying card set v3
+  (`scenarios/airdrop_alpha_v4.order.yaml`); the gate's card configuration is
+  now V4. V3 stays as flown, with its pin. The V1 gate runs are unaffected.
+
 Decided while building PR 4:
 
 - **The gate is a report on recorded runs.** Live runs are flown with
