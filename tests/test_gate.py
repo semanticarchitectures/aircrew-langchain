@@ -55,12 +55,22 @@ async def test_the_gate_passes_on_scripted_runs_of_each_configuration(tmp_path):
     card = [measure(await _record(tmp_path, "scripted-card", f"c{i}"), NETS, 70) for i in range(3)]
     assert {r.configuration for r in full} == {FULL} and {r.configuration for r in card} == {CARD}
     result = evaluate(full, card)
-    assert result.passed, render_report(result)
+    # Scripted crews play the same playbook under both policies, so their idle
+    # turns tie and "card mean below full-context mean" cannot pass on them;
+    # every other criterion does.  Live runs are what the idle criterion is for.
+    verdicts = {c.name: c.passed for c in result.criteria}
+    assert verdicts.pop("idle turns") is False, render_report(result)
+    assert all(verdicts.values()), render_report(result)
+    assert {r.idle_turns for r in full} == {r.idle_turns for r in card}
     run = card[0]
-    assert run.comms_passed and run.extra_transmissions == 0 and run.missed == []
+    assert run.comms_passed and run.extra_transmissions == 0 and run.missed == [] and not run.stalled
     assert run.idle_turns < 37 and run.prompt_chars < full[0].prompt_chars
     report = render_report(result)
-    assert report.startswith("# Phase 3 gate: PASSED") and "| c2 | card | COMPLETE |" in report
+    assert "| outcome | pass |" in report and "| c2 | card | COMPLETE |" in report
+    # one idle turn fewer per card run and the gate passes
+    for r in card:
+        r.idle_turns -= 1
+    assert evaluate(full, card).passed
 
 
 def test_the_gate_command_reads_runs_recorded_by_airdrop_run(tmp_path):
@@ -69,8 +79,11 @@ def test_the_gate_command_reads_runs_recorded_by_airdrop_run(tmp_path):
     out = tmp_path / "gate.md"
     code = main(["gate", "--logs", str(tmp_path), "--full", "f1", "--card", "c1", "--min-runs", "1",
                  "--out", str(out)])
-    assert code == 0
-    assert out.read_text().startswith("# Phase 3 gate: PASSED") and out.with_suffix(".json").is_file()
+    # idle turns tie on scripted runs (see above): the one criterion that fails
+    assert code == 1
+    report = out.read_text()
+    assert report.startswith("# Phase 3 gate: NOT PASSED") and out.with_suffix(".json").is_file()
+    assert [line.split(" | ")[0] for line in report.splitlines() if "| FAIL |" in line] == ["| idle turns"]
     # too few runs for the default of three of each
     assert main(["gate", "--logs", str(tmp_path), "--full", "f1", "--card", "c1"]) == 1
 
@@ -154,12 +167,14 @@ def test_a_hold_after_traffic_was_set_aside_is_a_missed_required_action(scripted
     assert missed_required_actions(_with(scripted, events=events)) == []
 
 
-def test_idle_turns_at_the_baseline_and_too_few_runs_fail_the_gate(scripted):
+def test_idle_turns_not_below_full_context_and_too_few_runs_fail_the_gate(scripted):
     run = measure(scripted, NETS)
     card = copy.deepcopy(run)
-    card.configuration, card.idle_turns = CARD, 37
+    card.configuration, card.idle_turns = CARD, run.idle_turns
     result = evaluate([run] * 3, [card] * 3)
-    assert {c.name: c.passed for c in result.criteria}["idle turns"] is False
+    assert {c.name: c.passed for c in result.criteria}["idle turns"] is False   # equal is not below
+    card.idle_turns = run.idle_turns - 1
+    assert {c.name: c.passed for c in evaluate([run] * 3, [card] * 3).criteria}["idle turns"] is True
     assert not evaluate([run], [card]).criteria[0].passed
 
 
@@ -193,3 +208,32 @@ def test_the_v3_order_seats_generalist_v3_for_live_gate_runs():
     assert strip(v3["order"]) == strip(standard["order"])
     assert [(s["callsign"], s["role"]) for s in v3["order"]["roster"]] == \
         [(s["callsign"], s["role"]) for s in standard["order"]["roster"]]
+
+
+def test_a_stalled_card_run_fails_the_outcome_criterion(scripted):
+    """gate-v4-1 stalled on the ground and passed every original criterion."""
+    run = measure(scripted, NETS)
+    card = [copy.deepcopy(run) for _ in range(3)]
+    for r in card:
+        r.configuration = CARD
+    card[0].outcome, card[0].landed = "STALLED", False
+    outcome = next(c for c in evaluate([run] * 3, card).criteria if c.name == "outcome")
+    assert not outcome.passed and "stalled or not landed: base" in outcome.detail
+    # fewer COMPLETE card runs than full-context runs also fails
+    card[0].outcome, card[0].landed = "PARTIAL", True
+    assert not next(c for c in evaluate([run] * 3, card).criteria if c.name == "outcome").passed
+    full = [copy.deepcopy(run) for _ in range(3)]
+    full[0].outcome = "PARTIAL"
+    assert next(c for c in evaluate(full, card).criteria if c.name == "outcome").passed
+
+
+def test_the_comms_check_is_judged_on_card_runs_full_context_is_reference(scripted):
+    run = measure(scripted, NETS)
+    card = copy.deepcopy(run)
+    card.configuration = CARD
+    full = copy.deepcopy(run)
+    full.comms[0].extra_traffic = [99]                      # a full-context failure
+    crit = next(c for c in evaluate([full] * 3, [card] * 3).criteria if c.name == "comms check")
+    assert crit.passed and "for reference: base/interphone" in crit.detail
+    card.comms[0].extra_traffic = [99]
+    assert not next(c for c in evaluate([full] * 3, [card] * 3).criteria if c.name == "comms check").passed

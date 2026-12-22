@@ -138,7 +138,44 @@ def render_standing(*, world: World, callsign: str, authorized_actions: list[str
     return "\n".join(lines)
 
 
-def render_card(selection: Selection, *, world: World, role: str) -> str:
+#: Most recent own actions listed in a handoff (handoff version 2).
+HANDOFF_ACTIONS = 12
+
+#: Action-event fields shown with an action in the handoff (handoff version 2).
+_ACTION_FIELDS = ("checklist", "complete", "open_items", "clearance_type", "code", "squawk", "route",
+                  "decision", "unchanged", "superseded_approved")
+
+
+def phase_actions(events: list[dict]) -> list[dict]:
+    """Actions recorded since the current mission phase began, oldest first."""
+    since = _phase_start(events)
+    return [e for e in events if e.get("type") == "action" and e.get("t", 0.0) >= since]
+
+
+def _step_marks(card: ProcedureCard, world: World, actions: list[dict]) -> dict[int, str]:
+    """Per step index: a mark from the actions recorded this phase.  A step is
+    done when its performer's role recorded its tool this phase; a checklist
+    run that left items open is shown as tried, not done."""
+    marks: dict[int, str] = {}
+    for index, step in enumerate(card.steps, start=1):
+        if not step.tool:
+            continue
+        who = performer(step, world)
+        hits = [e for e in actions if e.get("action") == step.tool and e.get("role") == who]
+        if not hits:
+            continue
+        last = hits[-1]
+        if last.get("complete") is False:
+            marks[index] = f"(tried T+{last.get('t', 0):g}: not complete)"
+        else:
+            marks[index] = f"\u2713 done T+{last.get('t', 0):g}"
+    return marks
+
+
+def render_card(selection: Selection, *, world: World, role: str,
+                actions: list[dict] | None = None) -> str:
+    """The card in hand.  With ``actions`` (handoff version 2), each step whose
+    tool its performer already recorded this phase is marked done."""
     card = selection.card
     if card is None:
         return (f"{CARD_MARKER}: none ===\n"
@@ -147,6 +184,7 @@ def render_card(selection: Selection, *, world: World, role: str) -> str:
              f"Run by {_callsigns(world, card.run_by)}. Why now: {selection.reason}.",
              f"Source: {card.source_line()}",
              "Steps (YOU marks your part):"]
+    marks = _step_marks(card, world, actions) if actions is not None else {}
     for index, step in enumerate(card.steps, start=1):
         who = performer(step, world)
         label = _callsigns(world, who)
@@ -157,6 +195,8 @@ def render_card(selection: Selection, *, world: World, role: str) -> str:
         line = f"  {index}. {label}: {step.do}"
         if step.tool:
             line += f" [tool: {step.tool}]"
+        if index in marks:
+            line += f" {marks[index]}"
         lines.append(line)
         if step.expect:
             froms = ", ".join(_callsigns(world, r) for r in step.expect.from_)
@@ -222,8 +262,13 @@ def _phase_start(events: list[dict]) -> float:
 
 def render_handoff(*, world: World, callsign: str, phase_id: str | None, card_set: CardSet,
                    role: str, log: list[CrewMessage], events: list[dict],
-                   exclude_seqs: set[int]) -> str:
-    """What the graph hands this seat from recorded state.  Nothing here comes from the agent's own memory."""
+                   exclude_seqs: set[int], show_actions: bool = False) -> str:
+    """What the graph hands this seat from recorded state.  Nothing here comes from the agent's own memory.
+
+    With ``show_actions`` (handoff version 2, GeneralistV5) it also lists the
+    seat's own recorded actions this phase, so a card-context agent can see
+    what it already did (gate-v4-1/2: COPILOT refiled the flight plan and
+    re-ran PREFLIGHT and its comms check acknowledgement)."""
     lines = [f"{HANDOFF_MARKER} (from recorded state at T+{world.clock_min:g}) ==="]
 
     status = []
@@ -255,6 +300,15 @@ def render_handoff(*, world: World, callsign: str, phase_id: str | None, card_se
         sender = "you" if m["sender"] == callsign else m["sender"]
         lines.append(f"  [#{m['seq']} T+{m.get('t', 0):g}] {sender} -> {to}: {_clip(m['body'], _BODY_LIMIT)}")
 
+    if show_actions:
+        own = [e for e in phase_actions(events) if e.get("actor") == callsign]
+        lines.append("Your actions this phase (oldest first):" if own else "Your actions this phase: none")
+        if len(own) > HANDOFF_ACTIONS:
+            lines.append(f"  ({len(own) - HANDOFF_ACTIONS} older actions omitted)")
+        for e in own[-HANDOFF_ACTIONS:]:
+            detail = ", ".join(f"{k}={e[k]}" for k in _ACTION_FIELDS if k in e and e[k] not in (None, [], ""))
+            lines.append(f"  [T+{e.get('t', 0):g}] {e.get('action')}" + (f" ({_clip(detail, 160)})" if detail else ""))
+
     refused = [e for e in events if e.get("type") == "guard_denied" and e.get("actor") == callsign
                and e.get("t", 0.0) >= since]
     for event in refused[-3:]:
@@ -263,6 +317,6 @@ def render_handoff(*, world: World, callsign: str, phase_id: str | None, card_se
     return "\n".join(lines)
 
 
-__all__ = ["CARD_MARKER", "HANDOFF_MARKER", "STANDING_MARKER", "Selection", "is_complete",
-           "open_conditions", "performer", "render_card", "render_handoff", "render_standing",
+__all__ = ["CARD_MARKER", "HANDOFF_ACTIONS", "HANDOFF_MARKER", "STANDING_MARKER", "Selection", "is_complete",
+           "open_conditions", "performer", "phase_actions", "render_card", "render_handoff", "render_standing",
            "select_card", "takes_part"]

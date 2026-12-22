@@ -51,22 +51,30 @@ airdrop run --interactive            # pause when the crew goes quiet, to inject
 ### The Phase 3 gate
 
 The gate compares full context (GeneralistV1, the standard order) with card-only
-context (GeneralistV4, `scenarios/airdrop_alpha_v4.order.yaml`) over repeated
+context (GeneralistV5, `scenarios/airdrop_alpha_v5.order.yaml`) over repeated
 live runs of the same mission. Fly at least three of each, then check the gate
 over their records:
 
 ```bash
 for i in 1 2 3; do
   airdrop run --quiet --run-id gate-v1-$i
-  airdrop run --quiet --order scenarios/airdrop_alpha_v4.order.yaml --run-id gate-v4-$i
+  airdrop run --quiet --order scenarios/airdrop_alpha_v5.order.yaml --run-id gate-v5-$i
 done
-airdrop gate --full gate-v1-1 gate-v1-2 gate-v1-3 --card gate-v4-1 gate-v4-2 gate-v4-3 \
+airdrop gate --full gate-v1-1 gate-v1-2 gate-v1-3 --card gate-v5-1 gate-v5-2 gate-v5-3 \
              --out docs/phase3-gate.md
 ```
 
-`airdrop gate` reads `logs/`, never calls a model, and exits 0 only when the gate
-passes. live2 cost about $2; budget roughly $12 for six runs. Rehearse it offline
-with `--crew scripted` and `--crew scripted-card` runs and `--min-runs 1`.
+The criteria: no card run stalls, and card runs complete at least as often as
+full context; every card run passes the comms check (full-context runs are
+reported for reference); the card runs' mean idle turns are below the
+full-context runs' mean; and no required action is missed. `airdrop gate` reads
+`logs/`, never calls a model, and exits 0 only when the gate passes. Budget
+roughly $2 a run. Rehearse it offline with `--crew scripted` and
+`--crew scripted-card` runs and `--min-runs 1`; scripted crews tie on idle
+turns, so a rehearsal fails that one criterion by design.
+
+The first attempt (GeneralistV4, 2026-12-21) is recorded in
+`docs/phase3-gate-attempt1.md`; its three GeneralistV1 runs can be reused.
 
 Python 3.11 or later.
 

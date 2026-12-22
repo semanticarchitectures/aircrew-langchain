@@ -32,6 +32,7 @@ from ..domain.comms import INTERPHONE, NON_AGENT_SENDERS, CrewMessage
 from ..domain.world import World
 from ..procedures.cards import card_set_by_id
 from ..procedures.context import (
+    phase_actions,
     render_card,
     render_handoff,
     render_standing,
@@ -120,7 +121,7 @@ def render_card_prompt(
     *, world: World, callsign: str, role: str, mission_phase: str, phase_id: str | None,
     card_set: Any, log: list[CrewMessage], events: list[dict],
     incoming: list[CrewMessage], overheard: list[CrewMessage], authorized_actions: list[str],
-    wake: list[str] | None = None,
+    wake: list[str] | None = None, handoff: int = 1,
 ) -> tuple[str, str | None]:
     """The turn prompt under the ``card`` policy, and the id of the card in hand (or None).
 
@@ -132,11 +133,13 @@ def render_card_prompt(
     parts = [
         render_standing(world=world, callsign=callsign, authorized_actions=authorized_actions),
         "",
-        render_card(selection, world=world, role=role),
+        render_card(selection, world=world, role=role,
+                    actions=phase_actions(events) if handoff >= 2 else None),
         "",
         render_handoff(world=world, callsign=callsign, phase_id=phase_id, card_set=card_set, role=role,
                        log=log, events=events,
-                       exclude_seqs={m["seq"] for m in incoming} | {m["seq"] for m in overheard}),
+                       exclude_seqs={m["seq"] for m in incoming} | {m["seq"] for m in overheard},
+                       show_actions=handoff >= 2),
         "",
     ]
     parts.extend(_now_section(callsign=callsign, clock_min=world.clock_min, mission_phase=mission_phase,
@@ -155,6 +158,14 @@ def seat_context(state: MissionState, callsign: str) -> tuple[str, str | None]:
                 raise ValueError(f"{callsign}: unknown context policy {policy!r}")
             return policy, manifest.get("card_set")
     return MISSION_LOG, None
+
+
+def seat_handoff(state: MissionState, callsign: str) -> int:
+    """The handoff version of the agent type flying ``callsign`` (AgentType.handoff; 1 if unset)."""
+    for seat in state.get("roster") or []:
+        if seat.get("callsign") == callsign:
+            return int((seat.get("manifest") or {}).get("handoff", 1))
+    return 1
 
 
 def _summarise_result(name: str, content: Any) -> str:
@@ -276,7 +287,7 @@ def make_crew_node(callsign: str, agent: Any, knowledge_dir: Path,
                 phase_id=state["timeline"].get("mission_phase"),
                 card_set=card_set_by_id(card_set_id), log=log, events=state.get("events") or [],
                 incoming=incoming, overheard=overheard, authorized_actions=authorized,
-                wake=wake_reasons,
+                wake=wake_reasons, handoff=seat_handoff(state, callsign),
             )
         else:
             prompt = render_turn_prompt(
