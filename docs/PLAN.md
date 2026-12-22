@@ -282,6 +282,14 @@ repeated live runs, card-only context is compared with full context on turns,
 tokens and extra transmissions; idle turns fall below the baseline's 37 of 102;
 the attention log shows no missed required action.
 
+*Gate as revised 2026-12-22,* after the first attempt (see "Found flying the
+gate" below): no card run stalls or fails to land, and card runs complete the
+mission at least as often as the full-context runs; every *card* run passes
+the comms check (full-context runs reported for reference); the card runs'
+mean idle turns fall below the mean of the full-context runs flown for the
+same gate (live2's 37 reported for reference); the attention log shows no
+missed required action.
+
 *In progress (branches `phase-3/*`).*
 
 - **PR 1, attention step** (merged, #8): `graph/attention.py`, called from the
@@ -383,6 +391,42 @@ Found flying the gate (2026-12-21), fixed in card set v3:
 - **GeneralistV4** is GeneralistV3 flying card set v3
   (`scenarios/airdrop_alpha_v4.order.yaml`); the gate's card configuration is
   now V4. V3 stays as flown, with its pin. The V1 gate runs are unaffected.
+
+First gate attempt (2026-12-21, `docs/phase3-gate-attempt1.md`): NOT PASSED.
+GeneralistV1 gate-v1-1..3 against GeneralistV4 gate-v4-1..3.
+
+- **Card-only context loses track of the seat's own completed steps.** The
+  card fix held: ATC approved the plan and issued the IFR clearance in all
+  three V4 runs. But in the turn COPILOT heard the clearance it filed the same
+  flight plan again, in all three; no V1 run ever refiled. In gate-v4-1 ATC had
+  moved to another card and never re-approved, so PREFLIGHT held on Flight plan
+  and ATC squawk code and the run stalled at T+20. The comms-check failures in
+  gate-v4-1/2 (repeat: COPILOT) are the same pattern. The handoff listed the
+  seat's traffic and the recorded state but not its own actions, and the card
+  showed every step without marking any done.
+- **The simulation made the repeat costly.** `file_flight_plan` replaced the
+  plan on file, silently cancelling ATC's approval and the assigned squawk.
+  Now refiling the plan already on file changes nothing and says so, and an
+  amended plan says it cancels the approval.
+- **GeneralistV5** is GeneralistV4 with handoff version 2
+  (`AgentType.handoff`): the handoff adds "Your actions this phase" from the
+  recorded events, and the card marks each step whose tool its performer has
+  recorded this phase as done (a checklist run that left items open is marked
+  tried, not done). V1-V4 and their pins are unchanged; the next attempt flies
+  V5 (`scenarios/airdrop_alpha_v5.order.yaml`).
+- **The gate's criteria were revised before the next attempt**, because three
+  of them measured the wrong thing:
+  - a stalled run passed every criterion (missed required actions only counts
+    stalls caused by the attention step): added the *outcome* criterion;
+  - live2's 37 idle turns predates the comms check; GeneralistV1 idles 40-49 on
+    today's mission, so the reference configuration failed the threshold.
+    Idle turns are now compared with the full-context runs of the same gate;
+  - the comms check failed all three V1 runs, whose prompts predate the comms
+    check and which have no comms-check cards. It is now required of card runs
+    and reported for full-context runs. Its definition is unchanged.
+  Under the revised criteria the first attempt still does not pass (outcome:
+  gate-v4-1 stalled; comms check: gate-v4-1/2), so the revision corrects the
+  measurement without changing that verdict.
 
 Decided while building PR 4:
 

@@ -37,8 +37,8 @@ def test_generalist_v4_is_v3_flying_card_set_v3():
     for name in ("model", "max_tokens", "prompts", "middleware", "protocol", "context_policy", "qualified_roles"):
         assert getattr(GENERALIST_V4, name) == getattr(GENERALIST_V3, name), name
     assert GENERALIST_V4.card_set == "airdrop_alpha_v3"
-    assert CREW_TYPES["scripted-card"] == "ScriptedNominalCardV3"
     assert AGENT_TYPES["ScriptedNominalCardV3"].card_set == "airdrop_alpha_v3"
+    assert AGENT_TYPES[CREW_TYPES["scripted-card"]].card_set == "airdrop_alpha_v3"
 
 
 def test_the_v4_order_seats_generalist_v4():

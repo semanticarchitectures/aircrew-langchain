@@ -6,6 +6,17 @@ The Phase 3 gate (docs/PLAN.md, Phase 3; PR 4).
     tokens and extra transmissions; idle turns fall below the baseline's 37 of
     102; the attention log shows no missed required action.
 
+Criteria as revised after the first gate attempt (2026-12-21, docs/PLAN.md):
+
+- **outcome** (new): no card run stalls or fails to land, and card runs
+  complete the mission at least as often as the full-context runs.  A stalled
+  run passed every original criterion (gate-v4-1);
+- **idle turns**: the card runs' mean is below the mean of the full-context
+  runs flown for the same gate.  live2's 37 predates the comms check and is
+  reported for reference only: GeneralistV1 idles 40-49 on today's mission;
+- **comms check**: every *card* run passes.  Full-context runs are reported
+  for reference: GeneralistV1 was never given the comms-check procedure.
+
 This module reads recorded runs (what ``airdrop run`` writes to ``logs/``, or a
 baseline directory such as ``baselines/GeneralistV1/live2``), measures each one
 and checks the gate.  It never runs a model: the live runs are flown first, and
@@ -148,6 +159,11 @@ class RunMeasures:
     holds: int
     comms: list[NetCheck]
     missed: list[dict]
+    landed: bool = True
+
+    @property
+    def stalled(self) -> bool:
+        return self.outcome == "STALLED" or not self.landed
 
     @property
     def comms_passed(self) -> bool:
@@ -271,6 +287,7 @@ def measure(record: RunRecord, nets: list[dict], reference_transmissions: int | 
         extra_transmissions=None if reference_transmissions is None else sent - reference_transmissions,
         holds=sum(1 for e in record.events if e["type"] == "gate_hold"),
         comms=comms_check(record, nets), missed=missed_required_actions(record),
+        landed=bool(record.scorecard.get("landed", True)),
     )
 
 
@@ -311,16 +328,39 @@ def evaluate(full: list[RunMeasures], card: list[RunMeasures], *, baseline_idle:
         Criterion("configurations", all(r.configuration == FULL for r in full)
                   and all(r.configuration == CARD for r in card),
                   "each run flown under the context policy of its group"),
-        Criterion("comms check", bool(runs) and all(r.comms_passed for r in runs),
-                  "every net complete; each node acknowledged once, in order, with no extra traffic; failures: "
-                  + (", ".join(f"{r.name}/{c.net}" for r in runs for c in r.comms if not c.passed) or "none")),
-        Criterion("idle turns", bool(card) and all(r.idle_turns < baseline_idle for r in card),
-                  f"card runs' idle turns {[r.idle_turns for r in card]} against the baseline's {baseline_idle}"),
+        _outcome(full, card),
+        Criterion("comms check", bool(card) and all(r.comms_passed for r in card),
+                  "every card run: each net complete, each node acknowledged once, in order, with no extra "
+                  "traffic; card failures: "
+                  + (", ".join(f"{r.name}/{c.net}" for r in card for c in r.comms if not c.passed) or "none")
+                  + "; full context, for reference: "
+                  + (", ".join(f"{r.name}/{c.net}" for r in full for c in r.comms if not c.passed) or "no failures")),
+        _idle(full, card, baseline_idle),
         Criterion("missed required actions", all(not r.missed for r in runs),
                   "none in the attention log" if all(not r.missed for r in runs) else
                   "; ".join(f"{r.name}: {m['actor']} {m['condition']} at T+{m['t']}" for r in runs for m in r.missed)),
     ]
     return GateResult(full=full, card=card, baseline_idle=baseline_idle, criteria=criteria)
+
+
+def _outcome(full: list[RunMeasures], card: list[RunMeasures]) -> Criterion:
+    """No card run stalls or fails to land; card runs complete at least as often as full context."""
+    stuck = [r.name for r in card if r.stalled]
+    done = lambda runs: sum(1 for r in runs if r.outcome == "COMPLETE")  # noqa: E731
+    passed = bool(card) and not stuck and done(card) >= done(full)
+    detail = (f"card runs stalled or not landed: {', '.join(stuck) or 'none'}; COMPLETE: card "
+              f"{done(card)} of {len(card)}, full context {done(full)} of {len(full)}")
+    return Criterion("outcome", passed, detail)
+
+
+def _idle(full: list[RunMeasures], card: list[RunMeasures], baseline_idle: int) -> Criterion:
+    """The card runs' mean idle turns below the full-context runs' mean from the same gate."""
+    a, b = _avg(full, "idle_turns"), _avg(card, "idle_turns")
+    passed = a is not None and b is not None and b < a
+    fmt = lambda v: "n/a" if v is None else f"{v:.1f}"  # noqa: E731
+    return Criterion("idle turns", passed,
+                     f"card mean {fmt(b)} {[r.idle_turns for r in card]} against full-context mean {fmt(a)} "
+                     f"{[r.idle_turns for r in full]}; live2's {baseline_idle} for reference")
 
 
 def render_report(result: GateResult) -> str:
@@ -338,6 +378,8 @@ def render_report(result: GateResult) -> str:
         change = "" if a in (None, 0) or b is None else f"{(b - a) / a:+.0%}"
         fmt = lambda v: "n/a" if v is None else f"{v:,.1f}".rstrip("0").rstrip(".")  # noqa: E731
         lines.append(f"| {label} | {fmt(a)} | {fmt(b)} | {change} |")
+    lines += ["", "Criteria as revised on 2026-12-22 (docs/PLAN.md, Phase 3): outcome added; idle turns "
+              "against the full-context runs of this gate; comms check on card runs.", ""]
     lines += ["", "## Runs", "",
               "| Run | Config | Outcome | Turns | Idle | Input tokens | Transmissions | Extra | Comms check | Missed |",
               "|---|---|---|---|---|---|---|---|---|---|"]

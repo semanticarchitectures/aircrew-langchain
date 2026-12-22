@@ -898,15 +898,37 @@ class World(BaseModel):
     def file_flight_plan(self, actor: str, route: str, alternate: str, requested_altitude: str = "FL180") -> dict:
         if (denied := self._role(actor, "file_flight_plan")):
             return denied
+        current = self.atc.flight_plan or {}
+        same = (current.get("filed") and current.get("route") == route
+                and current.get("alternate") == alternate
+                and current.get("requested_altitude") == requested_altitude)
+        if same:
+            # Refiling the plan already on file changes nothing; above all it
+            # does not cancel ATC's approval or the assigned squawk (found in
+            # gate-v4-1, 2026-12-21: a refile silently voided both and the
+            # run stalled in PREFLIGHT).
+            self._did(actor, "file_flight_plan", route=route, unchanged=True)
+            approved = bool(current.get("approved"))
+            status = (f"This flight plan is already on file and approved by ATC; squawk "
+                      f"{current.get('squawk')} assigned. Nothing changed." if approved else
+                      "This flight plan is already on file, awaiting ATC approval. Nothing changed.")
+            return {"ok": True, "filed": True, "unchanged": True, "approved": approved,
+                    "squawk": current.get("squawk"), "route": route, "alternate": alternate,
+                    "atc_facility": data.ATC_FACILITY, "frequency": data.ATC_FREQUENCY, "status": status}
+        superseded = bool(current.get("approved"))
         self.atc.flight_plan = {
             "callsign": data.AIRCRAFT_CALLSIGN, "route": route, "alternate": alternate,
             "requested_altitude": requested_altitude, "filed": True, "approved": False,
             "squawk": None, "filed_at_min": round(self.clock_min, 2),
         }
-        self._did(actor, "file_flight_plan", route=route)
+        self._did(actor, "file_flight_plan", route=route, **({"superseded_approved": True} if superseded else {}))
+        status = "Flight plan on file. Request the IFR clearance from ATC by radio."
+        if superseded:
+            status = ("Amended flight plan on file. It replaces the plan ATC had approved: that approval and "
+                      "its squawk code are cancelled, and ATC must approve this plan. " + status)
         return {"ok": True, "filed": True, "route": route, "alternate": alternate,
                 "atc_facility": data.ATC_FACILITY, "frequency": data.ATC_FREQUENCY,
-                "status": "Flight plan on file. Request the IFR clearance from ATC by radio."}
+                **({"superseded_approved_plan": True} if superseded else {}), "status": status}
 
     def set_transponder(self, actor: str, code: str) -> dict:
         if (denied := self._role(actor, "set_transponder")):

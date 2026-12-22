@@ -71,6 +71,10 @@ class AgentType:
     card_set: str | None = None
     #: The shared protocol text appended to every role prompt.
     protocol: str = "_protocol.md"
+    #: Card-policy handoff version: 1 (as flown by GeneralistV3/V4) or 2, which
+    #: adds the seat's own actions this phase and marks card steps done
+    #: (procedures/context.py).  Emitted and fingerprinted only when not 1.
+    handoff: int = 1
 
     @property
     def key(self) -> str:
@@ -96,6 +100,8 @@ class AgentType:
             out["card_set"] = self.card_set
         if self.protocol != "_protocol.md":
             out["protocol"] = self.protocol
+        if self.handoff != 1:
+            out["handoff"] = self.handoff
         if self.fingerprint:
             out["fingerprint"] = self.fingerprint
         return out
@@ -159,6 +165,20 @@ GENERALIST_V4 = AgentType(
     fingerprint="bbd87ceed654151910cb4131b097f92f4f0c63795e1aa5868f6a5b2c62a97f16",
 )
 
+GENERALIST_V5 = AgentType(
+    name="Generalist", version=5, harness="create_agent",
+    description="GeneralistV4 with handoff version 2: the handoff lists the seat's own recorded actions "
+                "this phase and the card marks steps already done.",
+    qualified_roles=AIRDROP_ROLES,
+    model=GENERALIST_V4.model, max_tokens=GENERALIST_V4.max_tokens,
+    prompts=PROMPTS_V1,
+    context="As GeneralistV4, with handoff version 2.",
+    middleware=GENERALIST_V4.middleware,
+    context_policy="card", card_set="airdrop_alpha_v3", protocol=GENERALIST_V4.protocol,
+    handoff=2,
+    fingerprint="8a20c20cf1a18da9bb473752893175690279f787702090b6b1297e83bcc174d5",
+)
+
 def _scripted(name: str, playbook: str, description: str, version: int = 1, **kw: Any) -> AgentType:
     return AgentType(name=name, version=version, harness="scripted", description=description,
                      qualified_roles=AIRDROP_ROLES, playbook=playbook, **kw)
@@ -169,6 +189,7 @@ AGENT_TYPES: dict[str, AgentType] = {t.key: t for t in (
     GENERALIST_V2,
     GENERALIST_V3,
     GENERALIST_V4,
+    GENERALIST_V5,
     _scripted("ScriptedNominal", "scripted", "Deterministic playbook: flies the nominal mission, handles the "
               "cargo-shift abort."),
     _scripted("ScriptedRogue", "rogue", "Nominal playbook with a loadmaster who tries the door and a release "
@@ -183,12 +204,15 @@ AGENT_TYPES: dict[str, AgentType] = {t.key: t for t in (
     _scripted("ScriptedNominalCard", "scripted", "Nominal playbook under the card context policy with card set "
               "airdrop_alpha_v3 (one tool per action).", version=3, context_policy="card",
               card_set="airdrop_alpha_v3"),
+    _scripted("ScriptedNominalCard", "scripted", "Nominal playbook under the card context policy with card set "
+              "airdrop_alpha_v3 and handoff version 2.", version=4, context_policy="card",
+              card_set="airdrop_alpha_v3", handoff=2),
 )}
 
 #: ``--crew`` names that replace the ordered agent type in every seat.
 CREW_TYPES = {"scripted": "ScriptedNominalV1", "nominal": "ScriptedNominalV1",
               "rogue": "ScriptedRogueV1", "eager": "ScriptedEagerV1",
-              "scripted-card": "ScriptedNominalCardV3"}
+              "scripted-card": "ScriptedNominalCardV4"}
 
 
 class AgentTypeError(ValueError):
@@ -272,6 +296,8 @@ def fingerprint_type(kind: AgentType) -> str:
         parts["context_policy"] = kind.context_policy
     if kind.card_set:
         parts["card_set"] = card_set_path(kind.card_set).read_text(encoding="utf-8")
+    if kind.handoff != 1:
+        parts["handoff"] = kind.handoff
     blob = json.dumps(parts, sort_keys=True, ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
 
@@ -282,5 +308,5 @@ def fingerprint_generalist_v1() -> str:
 
 
 __all__ = ["AGENT_TYPES", "AgentType", "AgentTypeError", "CREW_TYPES", "GENERALIST_V1", "GENERALIST_V2",
-           "GENERALIST_V3", "GENERALIST_V4",
+           "GENERALIST_V3", "GENERALIST_V4", "GENERALIST_V5",
            "agent_type", "bind_roster", "fingerprint_generalist_v1", "fingerprint_type"]
