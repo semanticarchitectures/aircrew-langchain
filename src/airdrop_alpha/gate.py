@@ -17,6 +17,22 @@ Criteria as revised after the first gate attempt (2026-12-21, docs/PLAN.md):
 - **comms check**: every *card* run passes.  Full-context runs are reported
   for reference: GeneralistV1 was never given the comms-check procedure.
 
+Revised again before the confirmation runs (2026-12-23, docs/PLAN.md), after
+reading every message the two attempts flagged: none of the eight was a
+duplicate acknowledgement.
+
+- **comms check** counts only check traffic: a member's second check reply, a
+  reply before the member is called, or the station calling a member again.
+  Other traffic on the net while the check runs (a clearance brief, the
+  commander starting the radio check) is reported, not failed.  A reply is a
+  message from the member to the station that reads as one (``COMMS_CHECK_REPLY``);
+  the simulation records the first message to the station after the call as
+  the acknowledgement whatever it says (gate-v4-2 took COPILOT's clearance
+  brief for it), so the gate re-reads the traffic;
+- **outcome**: a card run also fails it by ending ABORTED or otherwise without
+  at least a PARTIAL delivery.  gate-v5-2 aborted on a simulation gap with
+  nothing delivered and passed.
+
 This module reads recorded runs (what ``airdrop run`` writes to ``logs/``, or a
 baseline directory such as ``baselines/GeneralistV1/live2``), measures each one
 and checks the gate.  It never runs a model: the live runs are flown first, and
@@ -47,6 +63,7 @@ Measures, per run:
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from statistics import mean
@@ -122,6 +139,35 @@ def load_run(path: str | Path, run_id: str | None = None) -> RunRecord:
 # ---------------------------------------------------------------- measures
 
 
+#: A check reply ("loud and clear", "read you five by five", "Interphone check,
+#: COPILOT, up").  Deliberately narrow: a bare "Acknowledged" is not one.
+COMMS_CHECK_REPLY = re.compile(
+    r"\bloud and clear\b|\bfive[\s-]*by[\s-]*five\b|\blima charlie\b|\bread(?:ing)? you\b"
+    r"|\b(?:interphone|radio|comms?)\s+check\b\W+(?:\w+\W+){0,2}up\b",
+    re.IGNORECASE)
+
+#: A check call on each kind of net: it names the check and asks for a reply.
+#: "Following interphone check, perform a radio check with ATC" is tasking,
+#: not a call (gate-v1-2 #37).
+_CALL_BY_KIND = {
+    "interphone": re.compile(r"\b(?:interphone|comms?)\s+check\b(?!\s+(?:is\s+)?complete)", re.IGNORECASE),
+    "radio": re.compile(r"\bradio\s+check\b(?!\s+(?:is\s+)?complete)", re.IGNORECASE),
+}
+_ASKS = re.compile(r"\bhow (?:do )?you read\b|\backnowledge\b|\bcheck in\b|\?", re.IGNORECASE)
+_NOT_ASKING = re.compile(r"\bfollowing\b|\bafter\b|\bperform\b|\bconduct\b", re.IGNORECASE)
+
+#: On the interphone, a message about the radio check is a report, not an
+#: interphone reply ("Radio check complete. Alpha Approach reads us loud and
+#: clear", gate-v4-1 #43).
+_ABOUT_OTHER_NET = {
+    "interphone": re.compile(r"\bradio\b|\bapproach\b|\bATC\b", re.IGNORECASE),
+    "radio": re.compile(r"\binterphone\b", re.IGNORECASE),
+}
+
+#: Outcomes a card run must reach: anything else fails the outcome criterion.
+DELIVERED_OUTCOMES = frozenset({"COMPLETE", "PARTIAL"})
+
+
 @dataclass
 class NetCheck:
     net: str
@@ -131,7 +177,14 @@ class NetCheck:
     acknowledged: list[str] = field(default_factory=list)
     repeated: list[str] = field(default_factory=list)
     out_of_order: list[str] = field(default_factory=list)
-    extra_traffic: list[int] = field(default_factory=list)
+    #: Members who replied before they were called.
+    early: list[str] = field(default_factory=list)
+    #: Members the station called again.
+    recalled: list[str] = field(default_factory=list)
+    #: Other traffic on the net while the check ran: reported, not failed.
+    other_traffic: list[int] = field(default_factory=list)
+    #: The message taken as each member's reply.
+    replies: dict[str, int] = field(default_factory=dict)
 
     @property
     def complete(self) -> bool:
@@ -139,7 +192,8 @@ class NetCheck:
 
     @property
     def passed(self) -> bool:
-        return self.complete and not self.repeated and not self.out_of_order and not self.extra_traffic
+        return (self.complete and not self.repeated and not self.out_of_order
+                and not self.early and not self.recalled)
 
 
 @dataclass
@@ -164,6 +218,11 @@ class RunMeasures:
     @property
     def stalled(self) -> bool:
         return self.outcome == "STALLED" or not self.landed
+
+    @property
+    def failed_outcome(self) -> bool:
+        """Stalled, not landed, or ended without at least a PARTIAL delivery (ABORTED and worse)."""
+        return self.stalled or self.outcome not in DELIVERED_OUTCOMES
 
     @property
     def comms_passed(self) -> bool:
@@ -193,40 +252,80 @@ def transmissions(messages: list[dict]) -> int:
 
 
 def comms_check(record: RunRecord, nets: list[dict]) -> list[NetCheck]:
-    """The comms check on each net of the order, from the run's
-    ``comms_check_call`` / ``comms_check_ack`` events and its messages."""
+    """The comms check on each net of the order.
+
+    Calls come from the run's ``comms_check_call`` events.  Each member's
+    reply is its first message to the station after its call that reads as a
+    check reply (``COMMS_CHECK_REPLY``); if none does, the simulation's
+    recorded ``comms_check_ack`` stands in.  Only check traffic fails a net: a
+    second reply, a reply before the member is called, or the station calling
+    a member again.  Other traffic on the net while the check runs is
+    reported as ``other_traffic``.
+    """
     calls = [e for e in record.events if e["type"] == "comms_check_call"]
     acks = [e for e in record.events if e["type"] == "comms_check_ack"]
-    by_seq = {m["seq"]: m for m in record.messages}
     checks = []
     for net in nets:
         mine_calls = [c for c in calls if c["net"] == net["id"]]
-        mine_acks = [a for a in acks if a["net"] == net["id"]]
+        mine_acks = {a["member"]: a for a in acks if a["net"] == net["id"]}
         station = (mine_calls[0]["station"] if mine_calls else net.get("control")) or None
         check = NetCheck(net=net["id"], station=station,
                          owed=[m for m in net["members"] if m != station],
-                         called=[c["member"] for c in mine_calls], acknowledged=[a["member"] for a in mine_acks],
-                         out_of_order=[a["member"] for a in mine_acks if not a.get("in_order", True)])
-        if mine_calls and mine_acks:
-            channel = INTERPHONE if net.get("kind") == "interphone" else RADIO
-            first, last = mine_calls[0]["seq"], max(a["seq"] for a in mine_acks)
-            # The check runs until the station next transmits on the net, so a
-            # repeat from the last station called is still inside it.
-            after = [m["seq"] for m in record.messages if m["seq"] > last and m["sender"] == station
-                     and m.get("channel") == channel]
-            last = after[0] - 1 if after else last
-            counted = {c["seq"] for c in mine_calls} | {a["seq"] for a in mine_acks}
-            members = set(net["members"])
-            for seq in range(first, last + 1):
-                message = by_seq.get(seq)
-                if message is None or seq in counted or message.get("channel") != channel:
-                    continue
-                if message["sender"] not in members:
-                    continue
-                check.extra_traffic.append(seq)
-                if message["sender"] in check.acknowledged and station in message["to"]:
-                    check.repeated.append(message["sender"])
+                         called=[c["member"] for c in mine_calls])
         checks.append(check)
+        if not mine_calls:
+            continue
+        kind = "interphone" if net.get("kind") == "interphone" else "radio"
+        channel = INTERPHONE if kind == "interphone" else RADIO
+        on_net = [m for m in record.messages if m.get("channel") == channel and m["sender"] in net["members"]]
+        call_seq = {c["member"]: c["seq"] for c in mine_calls}
+
+        def to_station(m: dict) -> bool:
+            return station in (m.get("to") or [])
+
+        def is_reply(m: dict) -> bool:
+            body = str(m.get("body", ""))
+            return bool(COMMS_CHECK_REPLY.search(body)) and not _ABOUT_OTHER_NET[kind].search(body)
+
+        def is_call(m: dict) -> bool:
+            body = str(m.get("body", ""))
+            return bool(_CALL_BY_KIND[kind].search(body) and _ASKS.search(body)) and not _NOT_ASKING.search(body)
+
+        for member, called_at in call_seq.items():
+            reply = next((m["seq"] for m in on_net if m["sender"] == member and m["seq"] > called_at
+                          and to_station(m) and is_reply(m)), None)
+            if reply is None and member in mine_acks:
+                fallback = mine_acks[member]["seq"]
+                if any(m["seq"] == fallback and m["sender"] == member for m in on_net):
+                    reply = fallback
+            if reply is not None:
+                check.replies[member] = reply
+        answered = sorted(check.replies, key=check.replies.get)
+        check.acknowledged = answered
+        order = [m for m in check.called if m in check.replies]
+        check.out_of_order = [m for i, m in enumerate(answered) if i >= len(order) or order[i] != m]
+        # Replies before the member was called (from the start of the run).
+        check.early = sorted({m["sender"] for m in on_net
+                              if m["sender"] in call_seq and m["seq"] < call_seq[m["sender"]]
+                              and to_station(m) and is_reply(m)})
+        # The check runs from the first call until the station next transmits
+        # on the net after the last reply, so a repeat from the last member
+        # called is still inside it.
+        first = min(call_seq.values())
+        last = max(check.replies.values(), default=first)
+        after = [m["seq"] for m in on_net if m["seq"] > last and m["sender"] == station]
+        last = after[0] - 1 if after else last
+        counted = set(call_seq.values()) | set(check.replies.values())
+        for m in on_net:
+            if not first <= m["seq"] <= last or m["seq"] in counted:
+                continue
+            sender = m["sender"]
+            if sender == station and is_call(m) and any(r in call_seq for r in (m.get("to") or [])):
+                check.recalled += [r for r in m["to"] if r in call_seq and r not in check.recalled]
+            elif sender in check.replies and to_station(m) and is_reply(m):
+                check.repeated.append(sender)
+            else:
+                check.other_traffic.append(m["seq"])
     return checks
 
 
@@ -330,8 +429,8 @@ def evaluate(full: list[RunMeasures], card: list[RunMeasures], *, baseline_idle:
                   "each run flown under the context policy of its group"),
         _outcome(full, card),
         Criterion("comms check", bool(card) and all(r.comms_passed for r in card),
-                  "every card run: each net complete, each node acknowledged once, in order, with no extra "
-                  "traffic; card failures: "
+                  "every card run: each net complete, each node replied once, in order, when called, and "
+                  "called once; card failures: "
                   + (", ".join(f"{r.name}/{c.net}" for r in card for c in r.comms if not c.passed) or "none")
                   + "; full context, for reference: "
                   + (", ".join(f"{r.name}/{c.net}" for r in full for c in r.comms if not c.passed) or "no failures")),
@@ -344,12 +443,13 @@ def evaluate(full: list[RunMeasures], card: list[RunMeasures], *, baseline_idle:
 
 
 def _outcome(full: list[RunMeasures], card: list[RunMeasures]) -> Criterion:
-    """No card run stalls or fails to land; card runs complete at least as often as full context."""
-    stuck = [r.name for r in card if r.stalled]
+    """No card run stalls, fails to land, or ends without at least a PARTIAL delivery; card runs
+    complete at least as often as full context."""
+    stuck = [f"{r.name} ({r.outcome}{'' if r.landed else ', not landed'})" for r in card if r.failed_outcome]
     done = lambda runs: sum(1 for r in runs if r.outcome == "COMPLETE")  # noqa: E731
     passed = bool(card) and not stuck and done(card) >= done(full)
-    detail = (f"card runs stalled or not landed: {', '.join(stuck) or 'none'}; COMPLETE: card "
-              f"{done(card)} of {len(card)}, full context {done(full)} of {len(full)}")
+    detail = (f"card runs stalled, aborted or without a PARTIAL delivery: {', '.join(stuck) or 'none'}; "
+              f"COMPLETE: card {done(card)} of {len(card)}, full context {done(full)} of {len(full)}")
     return Criterion("outcome", passed, detail)
 
 
@@ -378,8 +478,10 @@ def render_report(result: GateResult) -> str:
         change = "" if a in (None, 0) or b is None else f"{(b - a) / a:+.0%}"
         fmt = lambda v: "n/a" if v is None else f"{v:,.1f}".rstrip("0").rstrip(".")  # noqa: E731
         lines.append(f"| {label} | {fmt(a)} | {fmt(b)} | {change} |")
-    lines += ["", "Criteria as revised on 2026-12-22 (docs/PLAN.md, Phase 3): outcome added; idle turns "
-              "against the full-context runs of this gate; comms check on card runs.", ""]
+    lines += ["", "Criteria as revised on 2026-12-22 and 2026-12-23 (docs/PLAN.md, Phase 3): outcome added, "
+              "and an aborted or undelivered card run fails it; idle turns against the full-context runs of this "
+              "gate; comms check on card runs, counting check traffic only (other traffic on the net is "
+              "reported, not failed).", ""]
     lines += ["", "## Runs", "",
               "| Run | Config | Outcome | Turns | Idle | Input tokens | Transmissions | Extra | Comms check | Missed |",
               "|---|---|---|---|---|---|---|---|---|---|"]
@@ -389,7 +491,9 @@ def render_report(result: GateResult) -> str:
             + ("" if c.complete else f" (no ack: {', '.join(sorted(set(c.owed) - set(c.acknowledged)))})")
             + (f" (repeat: {', '.join(c.repeated)})" if c.repeated else "")
             + (f" (out of order: {', '.join(c.out_of_order)})" if c.out_of_order else "")
-            + (f" (extra: #{', #'.join(map(str, c.extra_traffic))})" if c.extra_traffic else "")
+            + (f" (early: {', '.join(c.early)})" if c.early else "")
+            + (f" (called again: {', '.join(c.recalled)})" if c.recalled else "")
+            + (f" (other traffic: #{', #'.join(map(str, c.other_traffic))})" if c.other_traffic else "")
             for c in r.comms) or "none"
         extra = "n/a" if r.extra_transmissions is None else f"{r.extra_transmissions:+d}"
         lines.append(f"| {r.name} | {r.configuration} | {r.outcome} | {r.turns} | {r.idle_turns} | "

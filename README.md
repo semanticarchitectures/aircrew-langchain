@@ -64,17 +64,30 @@ airdrop gate --full gate-v1-1 gate-v1-2 gate-v1-3 --card gate-v5-1 gate-v5-2 gat
              --out docs/phase3-gate.md
 ```
 
-The criteria: no card run stalls, and card runs complete at least as often as
-full context; every card run passes the comms check (full-context runs are
-reported for reference); the card runs' mean idle turns are below the
-full-context runs' mean; and no required action is missed. `airdrop gate` reads
+The criteria: no card run stalls, aborts or ends without at least a PARTIAL
+delivery, and card runs complete at least as often as full context; every card
+run passes the comms check, which counts only check traffic (a second reply, a
+reply before being called, a second call), with other traffic on the net
+reported and full-context runs reported for reference; the card runs' mean idle
+turns are below the full-context runs' mean; and no required action is
+missed. `airdrop gate` reads
 `logs/`, never calls a model, and exits 0 only when the gate passes. Budget
 roughly $2 a run. Rehearse it offline with `--crew scripted` and
 `--crew scripted-card` runs and `--min-runs 1`; scripted crews tie on idle
 turns, so a rehearsal fails that one criterion by design.
 
 The first attempt (GeneralistV4, 2026-12-21) is recorded in
-`docs/phase3-gate-attempt1.md`; its three GeneralistV1 runs can be reused.
+`docs/phase3-gate-attempt1.md`; the second (GeneralistV5, 2026-12-22) in
+`docs/phase3-gate-attempt2.md`. Phase 3 is judged on a confirmation set of three new V5 runs,
+`gate-v5c-1..3`, with the three GeneralistV1 runs reused:
+
+```bash
+for i in 1 2 3; do
+  airdrop run --quiet --order scenarios/airdrop_alpha_v5.order.yaml --run-id gate-v5c-$i
+done
+airdrop gate --full gate-v1-1 gate-v1-2 gate-v1-3 --card gate-v5c-1 gate-v5c-2 gate-v5c-3 \
+             --out docs/phase3-gate.md
+```
 
 Python 3.11 or later.
 

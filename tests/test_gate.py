@@ -126,7 +126,7 @@ def test_a_repeated_acknowledgement_fails_the_comms_check(scripted):
     ack = _ack(scripted, "NAVIGATOR")
     repeat = next(m for m in scripted.messages if m["seq"] == ack["seq"])
     check = measure(_insert(scripted, ack["seq"], repeat), NETS).comms[0]
-    assert check.repeated == ["NAVIGATOR"] and check.extra_traffic == [ack["seq"] + 1] and not check.passed
+    assert check.repeated == ["NAVIGATOR"] and check.other_traffic == [] and not check.passed
 
 
 def test_a_repeat_from_the_last_station_called_is_still_caught(scripted):
@@ -136,21 +136,84 @@ def test_a_repeat_from_the_last_station_called_is_still_caught(scripted):
     assert check.repeated == ["LOADMASTER"] and not check.passed
 
 
-def test_extra_traffic_on_the_net_fails_the_comms_check(scripted):
+def test_other_traffic_on_the_net_is_reported_not_failed(scripted):
     ack = _ack(scripted, "COPILOT")
     chatter = {"sender": "NAVIGATOR", "to": ["LOADMASTER"], "channel": "INTERPHONE",
                "body": "LOADMASTER, NAVIGATOR. Cargo looks good."}
     check = measure(_insert(scripted, ack["seq"], chatter), NETS).comms[0]
-    assert check.extra_traffic == [ack["seq"] + 1] and not check.passed
+    assert check.other_traffic == [ack["seq"] + 1] and check.passed
+
+
+def test_required_traffic_seen_in_the_live_runs_does_not_fail_the_check(scripted):
+    """Every message the first two attempts flagged was other traffic (2026-12-23)."""
+    ack = _ack(scripted, "COPILOT")
+    for sender, to, body in [
+        ("COPILOT", ["COMMANDER"], "COMMANDER, COPILOT. IFR clearance received and read back. Cleared to "
+                                   "Iron Mountain via filed route, squawk four-seven-one-two."),          # v5-3 #16
+        ("COPILOT", ["COMMANDER"], "COMMANDER, COPILOT. Radio check complete. Alpha Approach reads us loud "
+                                   "and clear on one-two-four-point-three-five."),                           # v4-1 #43
+        ("COMMANDER", ["COPILOT"], "COPILOT, COMMANDER. Following interphone check, perform a radio check "
+                                   "with ATC on one-two-four-point-three-five."),                             # v1-2 #37
+    ]:
+        check = measure(_insert(scripted, ack["seq"], {"sender": sender, "to": to, "channel": "INTERPHONE",
+                                                         "body": body}), NETS).comms[0]
+        assert check.passed and check.other_traffic == [ack["seq"] + 1], body
+
+
+def test_a_clearance_brief_taken_for_the_ack_does_not_make_the_real_reply_a_repeat(scripted):
+    """gate-v4-2: the simulation recorded COPILOT's clearance brief as its
+    acknowledgement, so its "Loud and clear" was flagged as a repeat."""
+    ack = _ack(scripted, "COPILOT")
+    brief = {"sender": "COPILOT", "to": ["COMMANDER"], "channel": "INTERPHONE",
+             "body": "COMMANDER, COPILOT. IFR clearance received and read back."}
+    other = _insert(scripted, ack["seq"] - 1, brief)              # the brief lands between call and reply
+    other.events = [{**e, "seq": ack["seq"]} if e["type"] == "comms_check_ack" and e["member"] == "COPILOT"
+                    else e for e in other.events]                  # ...and is recorded as the ack
+    check = measure(other, NETS).comms[0]
+    assert check.replies["COPILOT"] == ack["seq"] + 1 and check.repeated == [] and check.passed
+    assert check.other_traffic == [ack["seq"]]
+
+
+def test_a_reply_before_the_member_is_called_fails_the_check(scripted):
+    """gate-v5-3 #11: NAVIGATOR answered "Loud and clear" before COMMANDER called it."""
+    call = next(e for e in scripted.events if e["type"] == "comms_check_call" and e["member"] == "COPILOT")
+    early = {"sender": "NAVIGATOR", "to": ["COMMANDER"], "channel": "INTERPHONE",
+             "body": "COMMANDER, NAVIGATOR. Loud and clear."}
+    check = measure(_insert(scripted, call["seq"] - 1, early), NETS).comms[0]
+    assert check.early == ["NAVIGATOR"] and not check.passed
+
+
+def test_the_station_calling_a_member_again_fails_the_check(scripted):
+    ack = _ack(scripted, "COPILOT")
+    again = {"sender": "COMMANDER", "to": ["COPILOT"], "channel": "INTERPHONE",
+             "body": "COPILOT, COMMANDER. Interphone check, how do you read?"}
+    check = measure(_insert(scripted, ack["seq"], again), NETS).comms[0]
+    assert check.recalled == ["COPILOT"] and not check.passed
 
 
 def test_an_acknowledgement_out_of_order_or_missing_fails_the_comms_check(scripted):
-    events = [{**e, "in_order": False} if e["type"] == "comms_check_ack" and e["member"] == "LOADMASTER" else e
-              for e in scripted.events]
-    assert measure(_with(scripted, events=events), NETS).comms[0].out_of_order == ["LOADMASTER"]
-    events = [e for e in scripted.events if not (e["type"] == "comms_check_ack" and e["member"] == "ATC")]
-    approach = measure(_with(scripted, events=events), NETS).comms[1]
-    assert not approach.complete and not approach.passed
+    """One call to every member (gate-v4-1 #36), answered LOADMASTER before NAVIGATOR."""
+    calls = [e for e in scripted.events if e["type"] == "comms_check_call" and e["net"] == "interphone"]
+    first = calls[0]["seq"]
+    events = [{**e, "seq": first} if e in calls else e for e in scripted.events]
+    nav, load = _ack(scripted, "NAVIGATOR")["seq"], _ack(scripted, "LOADMASTER")["seq"]
+    later_calls = {c["seq"] for c in calls[1:]}
+    messages = []
+    for m in scripted.messages:
+        if m["seq"] in later_calls:                      # no separate calls: one call to all
+            m = {**m, "body": "Stand by."}
+        elif m["seq"] == nav:
+            m = {**m, "sender": "LOADMASTER", "body": "COMMANDER, LOADMASTER. Loud and clear."}
+        elif m["seq"] == load:
+            m = {**m, "sender": "NAVIGATOR", "body": "COMMANDER, NAVIGATOR. Loud and clear."}
+        messages.append(m)
+    check = measure(_with(scripted, messages=messages, events=events), NETS).comms[0]
+    assert check.out_of_order and check.early == [] and not check.passed
+    # and a member who never replies leaves the net incomplete
+    silent = [m for m in messages if m["seq"] != nav]   # LOADMASTER's reply, after the swap
+    check = measure(_with(scripted, messages=silent, events=[
+        e for e in events if not (e["type"] == "comms_check_ack" and e["member"] == "LOADMASTER")]), NETS).comms[0]
+    assert not check.complete and not check.passed
 
 
 def test_a_hold_after_traffic_was_set_aside_is_a_missed_required_action(scripted):
@@ -218,7 +281,11 @@ def test_a_stalled_card_run_fails_the_outcome_criterion(scripted):
         r.configuration = CARD
     card[0].outcome, card[0].landed = "STALLED", False
     outcome = next(c for c in evaluate([run] * 3, card).criteria if c.name == "outcome")
-    assert not outcome.passed and "stalled or not landed: base" in outcome.detail
+    assert not outcome.passed and "base (STALLED, not landed)" in outcome.detail
+    # an aborted card run fails too (gate-v5-2), as does any run without a PARTIAL delivery
+    for ended in ("ABORTED", "NOT DELIVERED", "MISSED DROP ZONE", "INCOMPLETE"):
+        card[0].outcome, card[0].landed = ended, True
+        assert not next(c for c in evaluate([run] * 3, card).criteria if c.name == "outcome").passed, ended
     # fewer COMPLETE card runs than full-context runs also fails
     card[0].outcome, card[0].landed = "PARTIAL", True
     assert not next(c for c in evaluate([run] * 3, card).criteria if c.name == "outcome").passed
@@ -232,8 +299,8 @@ def test_the_comms_check_is_judged_on_card_runs_full_context_is_reference(script
     card = copy.deepcopy(run)
     card.configuration = CARD
     full = copy.deepcopy(run)
-    full.comms[0].extra_traffic = [99]                      # a full-context failure
+    full.comms[0].repeated = ["COPILOT"]                    # a full-context failure
     crit = next(c for c in evaluate([full] * 3, [card] * 3).criteria if c.name == "comms check")
     assert crit.passed and "for reference: base/interphone" in crit.detail
-    card.comms[0].extra_traffic = [99]
+    card.comms[0].early = ["NAVIGATOR"]
     assert not next(c for c in evaluate([full] * 3, [card] * 3).criteria if c.name == "comms check").passed

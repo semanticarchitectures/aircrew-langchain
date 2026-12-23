@@ -230,6 +230,18 @@ Decided while building, within the decisions above:
 
 Known limits, carried to later phases:
 
+- **The crew cannot command or see the descent to drop altitude.** The
+  aircraft follows the scripted profile (`waypoint_times`); no tool commands a
+  descent and nothing tells the crew when the profile will descend. A crew that
+  expects to descend sooner sees "no descent registering" and may abort
+  (gate-v5-2). Left unchanged for the Phase 3 confirmation runs so they stay
+  comparable with the gate-v1 runs; fixing it means re-flying both
+  configurations.
+- **B-03 released about 4 minutes before the CARP, 9 NM short,** in gate-v1-1,
+  v1-2, v4-2 and v5-1: both context policies, so not a card-context effect.
+  Cause not yet found (LOADMASTER timing, or the release guard allowing an
+  early drop).
+
 - `GeneralistV1`'s prompts and tool descriptions name the standard callsigns. An
   order with other callsigns runs, but its agents are told the old names. A
   roster-aware prompt set is a new type version.
@@ -289,6 +301,14 @@ the comms check (full-context runs reported for reference); the card runs'
 mean idle turns fall below the mean of the full-context runs flown for the
 same gate (live2's 37 reported for reference); the attention log shows no
 missed required action.
+
+*Gate as revised again 2026-12-23,* before the confirmation runs: a card run
+also fails the outcome criterion by ending ABORTED or otherwise without at
+least a PARTIAL delivery; and the comms check counts only check traffic (a
+member's second reply, a reply before the member is called, the station
+calling a member again), reporting other traffic on the net while the check
+runs instead of failing it. The confirmation set is three new GeneralistV5
+runs judged against these criteria, with the three gate-v1 runs reused.
 
 *In progress (branches `phase-3/*`).*
 
@@ -427,6 +447,36 @@ GeneralistV1 gate-v1-1..3 against GeneralistV4 gate-v4-1..3.
   Under the revised criteria the first attempt still does not pass (outcome:
   gate-v4-1 stalled; comms check: gate-v4-1/2), so the revision corrects the
   measurement without changing that verdict.
+
+Second gate attempt (2026-12-22, GeneralistV5 gate-v5-1..3 against the gate-v1
+runs): NOT PASSED on the comms check alone (gate-v5-3). No stalls, refiles or
+timeline holds; 23% fewer input tokens and 66% fewer prompt characters than full
+context. Reading every flagged message, and the runs, before a third attempt:
+
+- **The comms check failed required traffic, not check errors.** None of the
+  eight messages flagged across both attempts was a duplicate acknowledgement:
+  they were a clearance brief (v5-3 #16), COMMANDER starting the radio check
+  (the V1 flags, v4-1 #37) and COPILOT reporting it (v4-1 #43). In v4-2 the
+  simulation recorded COPILOT's clearance brief as its acknowledgement, because
+  it records the first message to the station after the call whatever it says,
+  so COPILOT's real "Loud and clear" was flagged as a repeat. The gate now
+  re-reads the traffic: a reply is a message from the member to the station
+  that reads as one (`COMMS_CHECK_REPLY`), a call must ask for a reply, and only
+  check traffic fails a net. Re-read this way, one real check error remains in
+  the card runs: in v5-3 NAVIGATOR answered "Loud and clear" (#11) before it was
+  called (#17), so v5-3 still fails.
+- **gate-v5-2 aborted on a simulation gap and passed the outcome criterion.**
+  At T+51 the crew, at FL140 with 11 minutes to the CARP, tried to descend and
+  saw no change: the aircraft follows the scripted profile and no tool commands
+  a descent. COMMANDER aborted, reasonably for what he saw; by T+60 the
+  profile had put the aircraft on the drop run. Card runs delivered 9 of 15
+  bundles against full context's 12. An aborted card run, or one ending
+  without at least a PARTIAL delivery, now fails the outcome criterion. This
+  tightens the gate.
+- **Both revisions were tested against the runs already flown and change no
+  verdict:** attempt 1 still fails on outcome; attempt 2 still fails on outcome
+  (v5-2) and the comms check (v5-3). Because the criteria were revised after
+  reading these runs, Phase 3 is judged on a new confirmation set.
 
 Decided while building PR 4:
 
