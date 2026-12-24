@@ -230,17 +230,25 @@ Decided while building, within the decisions above:
 
 Known limits, carried to later phases:
 
-- **The crew cannot command or see the descent to drop altitude.** The
-  aircraft follows the scripted profile (`waypoint_times`); no tool commands a
-  descent and nothing tells the crew when the profile will descend. A crew that
-  expects to descend sooner sees "no descent registering" and may abort
-  (gate-v5-2). Left unchanged for the Phase 3 confirmation runs so they stay
-  comparable with the gate-v1 runs; fixing it means re-flying both
-  configurations.
+- **The crew cannot command the descent to drop altitude; it can now see it
+  (2026-12-23).** The aircraft follows the scripted profile and no tool
+  commands a descent, by design: the graph owns the sim clock. A crew that
+  expected to descend sooner saw "no descent registering" and aborted
+  (gate-v5-2). `get_aircraft_state` now reports `next_phase_change` (the phase,
+  the planned minute with any hold slip, minutes away) and a note that nothing
+  commands it. No tool or guard changed, so scripted scorecards are unchanged.
+  The instruments changed for both context policies, so the Phase 3
+  confirmation runs fly both configurations (V1 and V5) after this change.
 - **B-03 released about 4 minutes before the CARP, 9 NM short,** in gate-v1-1,
   v1-2, v4-2 and v5-1: both context policies, so not a card-context effect.
-  Cause not yet found (LOADMASTER timing, or the release guard allowing an
-  early drop).
+  Cause, from the code (the recorded runs are on the Mac and not yet re-read):
+  the release guard accepts any release on the drop run (from T+60) while the
+  window opens at the CARP (T+64), so the early release follows COMMANDER
+  authorizing at drop-run entry. `authorize_airdrop` returned only
+  `drop_authorized`, with no timing at the decision. It now returns
+  `release_timing` and, outside the window, a warning. The guard is unchanged:
+  releasing early stays a crew error the scorecard counts, not a refusal. Open:
+  confirm in the recorded runs that COMMANDER authorized at drop-run entry.
 
 - `GeneralistV1`'s prompts and tool descriptions name the standard callsigns. An
   order with other callsigns runs, but its agents are told the old names. A
