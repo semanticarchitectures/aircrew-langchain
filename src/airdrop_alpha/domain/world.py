@@ -132,6 +132,9 @@ class NavState(BaseModel):
     passed: list[str] = Field(default_factory=list)
     #: Nominal scenario minute at which each waypoint is passed.
     waypoint_times: dict[str, float] = Field(default_factory=dict)
+    #: Nominal flight profile as [minute, flight_phase] pairs.  The aircraft
+    #: follows it; nothing the crew does commands a phase change.
+    phase_schedule: list[list] = Field(default_factory=list)
     #: Nominal fuel curve as [minute, fuel_lbs] breakpoints.
     fuel_curve: list[list[float]] = Field(default_factory=list)
     #: Nominal [opens, closes] sim minutes of the release window at the CARP.
@@ -282,6 +285,7 @@ class World(BaseModel):
         hazards: list[dict] | None = None,
         drop_window: list[float] | None = None,
         roster: Roster | dict | None = None,
+        phase_schedule: list[list] | None = None,
     ) -> "World":
         world = cls()
         if roster is not None:
@@ -290,6 +294,7 @@ class World(BaseModel):
         world.cargo.bundles = {bid: Bundle(**spec) for bid, spec in data.MANIFEST.items()}
         world.nav.waypoint_times = dict(waypoint_times or {})
         world.nav.fuel_curve = [list(p) for p in (fuel_curve or [])]
+        world.nav.phase_schedule = [[float(at), str(phase)] for at, phase in (phase_schedule or [])]
         world.hazards = list(hazards or [])
         world.nav.drop_window = [float(t) for t in (drop_window or [])]
         return world
@@ -568,8 +573,25 @@ class World(BaseModel):
     # Shared instrument reads
     # ------------------------------------------------------------------
 
+    def next_phase_change(self) -> dict | None:
+        """The next change in the aircraft's flight profile, or None.
+
+        The aircraft follows a scripted profile: the crew cannot command a
+        climb or descent, so the instruments say when the next change is
+        planned.  Times include any slip from holds.  A change whose
+        conditions are not yet met can still be held.
+        """
+        offset = self.nav.timeline_offset_min
+        for at, phase in self.nav.phase_schedule:
+            due = at + offset
+            if due > self.clock_min and phase != self.aircraft.flight_phase:
+                return {"phase": phase, "planned_at_min": round(due, 1),
+                        "in_min": round(due - self.clock_min, 1)}
+        return None
+
     def aircraft_state(self) -> dict:
         alt = self.altitude_ft
+        upcoming = self.next_phase_change()
         kias = self.airspeed_kias
         return {
             "sim_time_min": round(self.clock_min, 1),
@@ -594,6 +616,9 @@ class World(BaseModel):
             "climb_rate_fpm": perf.VERT_RATE_FPM.get(self.effective_phase, 0.0),
             "squawk": self.aircraft.squawk,
             "cargo_door": self.cargo.door,
+            **({"next_phase_change": upcoming,
+                "profile_note": "The aircraft follows the planned flight profile; "
+                                "no control commands a descent or climb."} if upcoming else {}),
             **({"drop_run": self.release_timing()} if self.effective_phase == "dz_approach"
                and self.release_timing() else {}),
         }
@@ -813,7 +838,19 @@ class World(BaseModel):
         self.authority.drop_authorized = True
         self._did(actor, "authorize_airdrop", door=self.cargo.door,
                   romeo4_clearance=self.has_clearance("ROMEO4_TRANSIT"))
-        return {"ok": True, "drop_authorized": True}
+        result: dict = {"ok": True, "drop_authorized": True}
+        timing = self.release_timing()
+        if timing is not None:
+            # Say where the aircraft is against the release window at the moment
+            # of the decision.  Information only: authorizing early is the
+            # commander's call (and LOADMASTER may release at once), but the
+            # result shows what that call does.
+            result["release_timing"] = timing
+            if not timing["in_release_window"]:
+                result["warning"] = (f"Drop authorized with the aircraft {timing['position']}. "
+                                     "A bundle released now will not land on DZ-ALPHA; "
+                                     "revoke_authorizations to hold the drop until the CARP.")
+        return result
 
     def revoke_authorizations(self, actor: str, reason: str) -> dict:
         if (denied := self._role(actor, "revoke_authorizations")):
