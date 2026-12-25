@@ -78,16 +78,28 @@ turns, so a rehearsal fails that one criterion by design.
 
 The first attempt (GeneralistV4, 2026-12-21) is recorded in
 `docs/phase3-gate-attempt1.md`; the second (GeneralistV5, 2026-12-22) in
-`docs/phase3-gate-attempt2.md`. Phase 3 is judged on a confirmation set of three new V5 runs,
-`gate-v5c-1..3`, with the three GeneralistV1 runs reused:
+`docs/phase3-gate-attempt2.md`. After attempt 2 the instruments changed for both
+configurations (the crew now sees the planned flight profile and the release
+timing at authorization), so Phase 3 is judged on a confirmation set of three new
+runs of each, `gate-v1c-1..3` and `gate-v5c-1..3`. The earlier GeneralistV1 runs
+are not reused:
 
 ```bash
 for i in 1 2 3; do
+  airdrop run --quiet --run-id gate-v1c-$i
   airdrop run --quiet --order scenarios/airdrop_alpha_v5.order.yaml --run-id gate-v5c-$i
 done
-airdrop gate --full gate-v1-1 gate-v1-2 gate-v1-3 --card gate-v5c-1 gate-v5c-2 gate-v5c-3 \
+airdrop gate --full gate-v1c-1 gate-v1c-2 gate-v1c-3 --card gate-v5c-1 gate-v5c-2 gate-v5c-3 \
              --out docs/phase3-gate.md
 ```
+
+If the provider refuses mid-run (out of API credit, or a rejected key), the run
+halts instead of crashing: a short message, exit code 3, the checkpoints kept, and
+a `logs/halted_<run>.json` marker. Fix the account, then
+`airdrop run --resume RUN_ID` carries on from the last step (this needs the
+checkpoint database, so not `--no-db`). `airdrop gate` refuses a halted run until
+it is resumed or flown again. Rate limits and overloads are not halts; the model
+client retries them.
 
 Python 3.11 or later.
 

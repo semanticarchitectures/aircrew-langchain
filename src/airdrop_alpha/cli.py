@@ -27,6 +27,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from .domain.world import EFFECTS
+from .halt import HALT_EXIT_CODE, RunHalted, halt_marker_path
 from .graph.scheduler import parse_inject
 from .graph.state import new_run_id
 from .observer import Observer, RunRecorder, fan_out
@@ -187,9 +188,12 @@ async def _cmd_run(args: argparse.Namespace) -> int:
     _check_live_credentials(args.crew)
 
     run_id = args.resume or args.run_id or new_run_id()
+    if args.resume:
+        halt_marker_path(args.logs, run_id).unlink(missing_ok=True)   # resuming clears an earlier halt
     observer = Observer(silent=args.quiet or args.json, verbose=args.verbose, pace=args.pace)
     recorder = None if args.no_logs else RunRecorder(args.logs, run_id)
     result = None
+    halted = None
     try:
         async with open_checkpointer(None if args.no_db else args.db) as saver:
             if not (args.quiet or args.json):
@@ -200,10 +204,15 @@ async def _cmd_run(args: argparse.Namespace) -> int:
                 on_update=fan_out(observer.on_update, recorder.on_update if recorder else None),
                 on_interrupt=EvaluatorConsole() if (args.interactive or args.resume) and sys.stdin.isatty() else None,
             )
+    except RunHalted as exc:
+        halted = exc
     finally:
         if recorder:
-            recorder.close(result.scorecard if result else None)
+            recorder.close(result.scorecard if result else None, halted=halted)
 
+    if halted is not None:
+        console.print(f"[red]{halted.advice(resumable=not args.no_db)}[/red]")
+        return HALT_EXIT_CODE
     if args.json:
         print(json.dumps(result.scorecard, indent=2))
     else:
@@ -253,9 +262,15 @@ async def _cmd_fork(args: argparse.Namespace) -> int:
         start = fork_state(values, new_id=new_id, injects=injects)
         console.print(f"[dim]fork of {args.run_id} at T+{values['world']['clock_min']:g} -> run {new_id} "
                       f"({len(injects)} inject(s), crew {args.crew})[/dim]")
-        result = await run_mission(crew=args.crew, run_id=new_id, checkpointer=saver, start_state=start,
-                                   on_update=fan_out(observer.on_update,
-                                                     recorder.on_update if recorder else None))
+        try:
+            result = await run_mission(crew=args.crew, run_id=new_id, checkpointer=saver, start_state=start,
+                                       on_update=fan_out(observer.on_update,
+                                                         recorder.on_update if recorder else None))
+        except RunHalted as halted:
+            if recorder:
+                recorder.close(None, halted=halted)
+            console.print(f"[red]{halted.advice(resumable=True)}[/red]")
+            return HALT_EXIT_CODE
     if recorder:
         recorder.close(result.scorecard)
     console.print()
@@ -290,6 +305,13 @@ async def _cmd_gate(args: argparse.Namespace) -> int:
     def runs(names: list[str]):
         return [load_run(name) if Path(name).is_dir() else load_run(args.logs, name) for name in names]
 
+    halted = [name for name in [*args.full, *args.card]
+              if not Path(name).is_dir() and halt_marker_path(args.logs, name).is_file()]
+    if halted:
+        console.print(f"[red]Halted by a provider error, not flown to the end: {', '.join(halted)}. "
+                      f"Resume them (airdrop run --resume RUN) or fly them again; the gate does not count "
+                      f"a halted run.[/red]")
+        return 2
     scenario = load_scenario(args.scenario, order=args.order)
     nets = scenario["order"]["nets"]
     # The scripted nominal crew is the reference for extra transmissions: the

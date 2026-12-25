@@ -19,6 +19,7 @@ from .agents.scripted import ScriptedChatModel
 from .agents.types import bind_roster
 from .graph.build import build_graph
 from .graph.scheduler import SCHEDULER, apply_injects
+from . import halt
 from .graph.state import initial_state, new_run_id
 from .order import load_order, roster_model
 from .scenario import load_scenario
@@ -164,7 +165,14 @@ async def run_mission(
     graph = build_graph(make_crew(scenario_dict, crew, roster), checkpointer=checkpointer,
                         traces_dir=traces_dir)
     config = run_config(run_id, scenario_dict)
-    interrupted = await _drive(graph, first_input, config, on_update, on_interrupt)
+    try:
+        interrupted = await _drive(graph, first_input, config, on_update, on_interrupt)
+    except Exception as exc:
+        fatal = halt.classify(exc)
+        if fatal is None:
+            raise
+        # The checkpoints written so far stay in the saver: --resume continues.
+        raise halt.RunHalted(run_id, *fatal) from exc
     values = (await graph.aget_state(config)).values
     return RunResult(run_id=run_id, state=values, scorecard=score(values), interrupted=interrupted)
 
