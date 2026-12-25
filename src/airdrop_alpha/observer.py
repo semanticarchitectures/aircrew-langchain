@@ -187,15 +187,22 @@ class RunRecorder:
         self._events.flush()
         self._transcript.flush()
 
-    def close(self, scorecard: dict | None = None) -> None:
+    def close(self, scorecard: dict | None = None, halted: Any = None) -> None:
+        """Close the files.  ``halted`` (a ``RunHalted``) records that a provider
+        error stopped the run: a ``halted_<run>.json`` marker and a transcript line."""
         if self._transcript.closed:
             return
+        if halted is not None:
+            self._transcript.write(f"\n*** RUN HALTED: {halted.reason} ***\n")
         self._transcript.write(f"\n{'=' * 60}\n  END OF TRANSCRIPT - {self._count} message(s) recorded\n"
                                f"  Closed: {datetime.now():%Y-%m-%d %H:%M:%S}\n{'=' * 60}\n")
         for handle in (self._messages, self._events, self._transcript):
             handle.close()
         if scorecard is not None:
             self.scorecard_path.write_text(json.dumps(scorecard, indent=2, default=str), encoding="utf-8")
+        if halted is not None:
+            from .halt import write_halt_marker
+            write_halt_marker(self.log_dir, halted)
 
 
 def fan_out(*handlers: Any):
